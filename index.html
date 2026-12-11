@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>정시 지원 가능 대학 찾기</title>
+  <meta name="description" content="고속성장분석기(실채점판)와 학생 수능 성적 파일로 반·번호를 골라 지원 가능한 대학·학과를 찾습니다. 파일은 이 브라우저 안에서만 계산합니다.">
+  <meta name="theme-color" content="#0369a1">
+  <meta name="referrer" content="no-referrer">
+  <!-- 파일을 밖으로 보낼 수 없도록: 네트워크 연결(connect-src)을 막는다 -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230284c7'/%3E%3Cpath d='M32 14 8 26l24 12 24-12z' fill='%23f0f9ff'/%3E%3Cpath d='M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z' fill='%23bae6fd'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div class="bg" aria-hidden="true"><span class="b1"></span><span class="b2"></span><span class="b3"></span><span class="b4"></span></div>
+
+  <header class="topbar glass">
+    <div class="brand">
+      <svg width="40" height="40" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="#f0f9ff" fill-opacity=".22" stroke="#fff" stroke-opacity=".5"/>
+        <path d="M32 14 8 26l24 12 24-12z" fill="#f0f9ff"/>
+        <path d="M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z" fill="#bae6fd"/>
+        <path d="M52 27v13" stroke="#f0f9ff" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <div>
+        <h1>정시 지원 가능 대학 찾기</h1>
+        <p id="anTitle">고속성장분석기 파일을 불러오면 시작합니다</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="lock" title="파일을 인터넷으로 보내지 않고 이 브라우저 안에서만 읽고 계산합니다.">🔒 이 기기 안에서만 계산</span>
+      <button class="btn small" id="btnFiles" hidden>파일 바꾸기</button>
+      <button class="btn small" id="btnPrint" hidden>인쇄</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 처음 화면: 파일 두 개 고르기 -->
+    <section id="setup">
+      <div class="hero">
+        <h2>반·번호만 고르면 지원 가능한 대학이 보입니다</h2>
+        <p>고속성장분석기 실채점판과 학생 수능 성적 파일을 이 브라우저에서 바로 계산합니다.</p>
+      </div>
+      <div class="setup-grid">
+        <div class="glass drop" id="dropAnalyzer">
+          <h3><span class="step">1</span>고속성장분석기 (실채점판)</h3>
+          <p class="desc">학교에서 받은 <b>.xlsb</b> 파일을 고르거나 여기에 끌어다 놓으세요. 분석기의 계산식을 그대로 다시 계산합니다.</p>
+          <label class="zone" tabindex="0">
+            <input type="file" id="fileAnalyzer" accept=".xlsb" hidden>
+            <b>분석기 파일 고르기</b>
+            <small>예: 202611고속성장분석기(실채점)….xlsb</small>
+          </label>
+          <div class="status" id="stAnalyzer" aria-live="polite"></div>
+          <label class="check"><input type="checkbox" id="rememberAnalyzer" checked> 이 기기에 기억하기 (다음에 다시 고르지 않아도 됩니다)</label>
+          <button class="btn small" id="forgetAnalyzer" hidden>기억한 분석기 파일 지우기</button>
+        </div>
+        <div class="glass drop" id="dropStudents">
+          <h3><span class="step">2</span>학생 수능 성적</h3>
+          <p class="desc"><b>.xlsx</b> 파일. '반', '번호', 국어·수학·영어·한국사·탐구 영역 머리글이 있으면 됩니다. 없으면 점수를 직접 넣어도 됩니다.</p>
+          <label class="zone" tabindex="0">
+            <input type="file" id="fileStudents" accept=".xlsx" hidden>
+            <b>성적 파일 고르기</b>
+            <small>예: 2027학년도_수능_석차순.xlsx</small>
+          </label>
+          <div class="status" id="stStudents" aria-live="polite"></div>
+          <label class="check"><input type="checkbox" id="rememberStudents"> 이 기기에 기억하기 (개인 컴퓨터에서만 켜세요)</label>
+          <button class="btn small" id="forgetStudents" hidden>기억한 성적 파일 지우기</button>
+        </div>
+      </div>
+      <div class="start-row">
+        <button class="btn primary" id="btnStart" disabled>학생별로 찾기 시작</button>
+        <button class="btn" id="btnManual" disabled>점수 직접 넣기</button>
+      </div>
+      <div class="glass notice">
+        <h4>꼭 읽어 주세요</h4>
+        <ul>
+          <li>두 파일은 <b>이 브라우저 안에서만</b> 읽고 계산합니다. 어떤 서버로도 보내지 않습니다. '기억하기'를 켜면 이 기기의 브라우저 저장소에만 남습니다.</li>
+          <li>고속성장분석기는 제작자에게 저작권이 있는 자료입니다. 제작자에게 정식으로 받은 본인(학교) 파일만 쓰고, 다른 사람에게 파일을 넘기거나 분석 결과를 외부에 알리지 마세요. 이 앱에는 분석기 자료가 들어 있지 않습니다.</li>
+          <li>결과는 분석기 계산을 그대로 따른 예측입니다. 실제 합격을 보장하지 않으며, 모집 요강과 함께 확인하세요.</li>
+          <li>학생 파일에 없는 내신 성적은 분석기에 들어 있는 기본값으로 계산합니다. 제2외국어 점수는 학생 파일에 있을 때만 들어갑니다.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 작업 화면 -->
+    <section id="workspace" hidden>
+      <div class="tabs glass" role="tablist">
+        <button class="tab" role="tab" id="tabStudent" aria-selected="true">학생별 지원 가능 대학</button>
+        <button class="tab" role="tab" id="tabUnit" aria-selected="false">모집단위로 학생 찾기</button>
+      </div>
+
+      <div id="viewStudent" class="work">
+        <aside class="side">
+          <div class="glass panel no-print" id="pickPanel">
+            <h3>학생 고르기 <small id="stuCount"></small></h3>
+            <div id="pickFile">
+              <div class="row">
+                <label class="field">반<select class="inp" id="selBan"></select></label>
+                <label class="field">번호<select class="inp" id="selNum"></select></label>
+                <button class="btn icon" id="prevStu" title="이전 학생" aria-label="이전 학생">◀</button>
+                <button class="btn icon" id="nextStu" title="다음 학생" aria-label="다음 학생">▶</button>
+              </div>
+              <label class="field" style="margin-top:8px">이름 또는 3-20 처럼 찾기
+                <input class="inp" id="findStu" list="stuList" placeholder="이름 / 반-번호" autocomplete="off">
+                <datalist id="stuList"></datalist>
+              </label>
+            </div>
+            <div class="who" id="who"></div>
+          </div>
+          <div class="glass panel" id="scorePanel">
+            <h3>수능 점수 <small>고치면 바로 다시 계산</small></h3>
+            <table class="scores">
+              <thead><tr><th>영역</th><th>과목</th><th>점수</th><th class="d">백분위</th><th class="d">등급</th></tr></thead>
+              <tbody id="scoreBody"></tbody>
+            </table>
+            <ul class="notes" id="scoreNotes"></ul>
+            <div class="score-actions no-print">
+              <button class="btn small" id="btnReset">파일 점수로 되돌리기</button>
+              <span class="calc-state" id="calcState"></span>
+            </div>
+          </div>
+        </aside>
+
+        <div class="content">
+          <div class="glass summary" id="summary">
+            <div class="sum-top">
+              <h2 id="sumTitle">-</h2>
+              <div class="seg" role="group" aria-label="누백 기준" id="basisSeg"></div>
+            </div>
+            <div class="cards" id="cards"></div>
+            <div class="gunline" id="gunline"></div>
+          </div>
+
+          <div class="glass filters" id="filters">
+            <div class="frow"><span class="lab">모집군</span><div class="chips" id="fGun"></div></div>
+            <div class="frow"><span class="lab">지역</span><div class="chips" id="fSido"></div></div>
+            <div class="frow"><span class="lab">대학·학과</span>
+              <div class="fgrid">
+                <label class="field">대학 이름<input class="inp" id="fUniv" list="univList" placeholder="예: 충남대, 교육대" autocomplete="off"><datalist id="univList"></datalist></label>
+                <label class="field">학과 이름 (쉼표로 여러 개)<input class="inp" id="fMajor" placeholder="예: 컴퓨터, 소프트웨어" autocomplete="off"></label>
+                <label class="field">시·군<select class="inp" id="fSigun"></select></label>
+              </div>
+            </div>
+            <div class="picked" id="univPicked"></div>
+            <button class="more-toggle" id="moreToggle" aria-expanded="false">세부 조건 더 보기</button>
+            <div id="moreFilters" hidden>
+              <div class="frow"><span class="lab">특수 계열</span><div class="chips" id="fKind"></div></div>
+              <div class="frow"><span class="lab">학과 특성</span><div class="chips" id="fTrait"></div></div>
+              <div class="frow"><span class="lab">선발 유형</span><div class="chips" id="fSel"></div></div>
+              <div class="frow"><span class="lab">수능 요소</span><div class="chips" id="fElem"></div></div>
+              <div class="frow"><span class="lab">탐구 수</span><div class="chips" id="fTamN"></div></div>
+              <div class="frow"><span class="lab">그 밖에</span>
+                <div class="fgrid">
+                  <label class="field">수학·탐구 지정<select class="inp" id="fSutam"></select></label>
+                  <label class="field">수능 반영 조합<select class="inp" id="fCombo"></select></label>
+                  <label class="field">모집 인원 (명 이상)<input class="inp" id="fCap" type="number" min="0" step="1" placeholder="제한 없음"></label>
+                </div>
+              </div>
+            </div>
+            <div class="frow" style="justify-content:flex-end"><button class="btn small" id="btnClearF">조건 모두 지우기</button></div>
+          </div>
+
+          <div class="glass-light results" id="results">
+            <div class="res-head">
+              <h3 id="resTitle">결과</h3>
+              <div class="res-tools">
+                <label>정렬
+                  <select id="sortSel">
+                    <option value="cutpct">예상 누백 순 (상위 모집단위부터)</option>
+                    <option value="margin-desc">여유 많은 순</option>
+                    <option value="margin-asc">여유 적은 순 (경계부터)</option>
+                    <option value="verdict">판정 순</option>
+                    <option value="univ">대학 이름 순</option>
+                    <option value="cap">모집 인원 많은 순</option>
+                  </select>
+                </label>
+                <button class="btn small" id="btnCsv">CSV로 저장</button>
+              </div>
+            </div>
+            <div class="tablewrap" id="tableWrap"></div>
+            <div class="res-foot"><button class="btn" id="btnMore" hidden>100개 더 보기</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="viewUnit" class="work" hidden>
+        <aside class="side">
+          <div class="glass panel">
+            <h3>모집단위 고르기 <small>최대 8개</small></h3>
+            <label class="field">대학 또는 학과 이름<input class="inp" id="uFind" placeholder="예: 공주대 수학교육" autocomplete="off"></label>
+            <div class="unit-list" id="uList"></div>
+            <div class="picked" id="uPicked"></div>
+          </div>
+          <div class="glass panel">
+            <h3>대상 학생</h3>
+            <label class="field">반<select class="inp" id="uBan"></select></label>
+            <div class="score-actions">
+              <button class="btn primary" id="uRun" disabled>계산하기</button>
+              <span class="calc-state" id="uState"></span>
+            </div>
+            <p class="calc-state" style="margin:8px 0 0">학생 파일의 점수로 계산합니다(왼쪽 화면에서 고친 점수는 쓰지 않음).</p>
+          </div>
+        </aside>
+        <div class="content">
+          <div class="glass-light results">
+            <div class="res-head">
+              <h3 id="uTitle">모집단위를 고르고 계산하기를 누르세요</h3>
+              <div class="res-tools">
+                <label class="check" style="color:var(--ink)"><input type="checkbox" id="uOnlyOk" checked> 적정·예상·소신만</label>
+                <button class="btn small" id="uCsv" disabled>CSV로 저장</button>
+              </div>
+            </div>
+            <div class="progress" id="uProg" hidden><i></i></div>
+            <div class="tablewrap" id="uTable"></div>
+          </div>
+        </div>
+      </div>
+      <p class="foot">결과는 고속성장분석기의 계산을 이 브라우저에서 그대로 다시 한 것입니다. 지원 결정 전 대학 모집 요강을 꼭 확인하세요.</p>
+    </section>
+  </main>
+
+  <div class="drawer-bg" id="drawerBg" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-modal="true" role="dialog" aria-labelledby="dTitle"></aside>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

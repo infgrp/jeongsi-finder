@@ -1,0 +1,13 @@
+# 학생 성적·분석기 파일과 검증용 정답은 절대 올리지 않는다
+*.xlsb
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+*.json.gz
+truth/
+dev/
+
+node_modules/
+.DS_Store
+Thumbs.db
