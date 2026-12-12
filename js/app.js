@@ -890,7 +890,7 @@ function openDrawer(i) {
   const kv = (label, v) => (v === null || v === undefined || v === '' ? '' : `<dt>${esc(label)}</dt><dd>${esc(v)}</dd>`);
   const w = [u.wK, u.wM, u.wT].map((x) => (x === null || x === undefined ? '-' : x)).join(' / ');
   const r = [u.rK, u.rM, u.rT].map((x) => (isNum(x) ? Math.round(x * 1000) / 10 + '%' : (x ?? '-'))).join(' / ');
-  $('drawer').innerHTML = `<button class="btn small close-x" id="dClose" aria-label="닫기" style="color:var(--sky-800);border-color:rgba(3,105,161,.35)">✕ 닫기</button>
+  $('drawer').innerHTML = `<button class="btn small close-x" id="dClose" aria-label="닫기">✕ 닫기</button>
     <h2 id="dTitle">${esc(u.univ)}</h2>
     <p class="sub">${esc(u.major)} · ${esc(/^[가나다]$/.test(String(u.gun)) ? u.gun + '군' : u.gun)} · ${esc(u.sido)} ${esc(u.sigun)} · 모집 ${isNum(u.cap) && u.cap >= 1 ? u.cap + '명' : capText(u.cap)}</p>
     <div><span class="badge ${CATS[c].cls}">${esc(t)}</span></div>

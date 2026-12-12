@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>정시 지원 가능 대학 찾기</title>
   <meta name="description" content="고속성장분석기(실채점판)와 학생 수능 성적 파일로 반·번호를 골라 지원 가능한 대학·학과를 찾습니다. 파일은 이 브라우저 안에서만 계산합니다.">
-  <meta name="theme-color" content="#0369a1">
+  <meta name="theme-color" content="#dbeffd">
   <meta name="referrer" content="no-referrer">
   <!-- 파일을 밖으로 보낼 수 없도록: 네트워크 연결(connect-src)을 막는다 -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230284c7'/%3E%3Cpath d='M32 14 8 26l24 12 24-12z' fill='%23f0f9ff'/%3E%3Cpath d='M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z' fill='%23bae6fd'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232b9bf0'/%3E%3Cpath d='M32 14 8 26l24 12 24-12z' fill='%23f0f9ff'/%3E%3Cpath d='M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z' fill='%23bae6fd'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/app.css">
   <script type="module" src="js/app.js"></script>
 </head>
@@ -19,7 +19,8 @@
   <header class="topbar glass">
     <div class="brand">
       <svg width="40" height="40" viewBox="0 0 64 64" aria-hidden="true">
-        <rect width="64" height="64" rx="16" fill="#f0f9ff" fill-opacity=".22" stroke="#fff" stroke-opacity=".5"/>
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5cc0ff"/><stop offset="1" stop-color="#0a7ad9"/></linearGradient></defs>
+        <rect width="64" height="64" rx="16" fill="url(#lg)"/>
         <path d="M32 14 8 26l24 12 24-12z" fill="#f0f9ff"/>
         <path d="M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z" fill="#bae6fd"/>
         <path d="M52 27v13" stroke="#f0f9ff" stroke-width="3" stroke-linecap="round"/>
