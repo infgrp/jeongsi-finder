@@ -66,7 +66,10 @@
           </label>
           <div class="status" id="stStudents" aria-live="polite"></div>
           <label class="check"><input type="checkbox" id="rememberStudents"> 이 기기에 기억하기 (개인 컴퓨터에서만 켜세요)</label>
-          <button class="btn small" id="forgetStudents" hidden>기억한 성적 파일 지우기</button>
+          <div class="row-btns">
+            <button class="btn small" id="btnTemplate" title="이 앱이 읽는 머리글을 갖춘 빈 엑셀 파일">📄 성적 파일 양식 내려받기</button>
+            <button class="btn small" id="forgetStudents" hidden>기억한 성적 파일 지우기</button>
+          </div>
         </div>
       </div>
       <div class="start-row">
@@ -79,7 +82,8 @@
           <li>두 파일은 <b>이 브라우저 안에서만</b> 읽고 계산합니다. 어떤 서버로도 보내지 않습니다. '기억하기'를 켜면 이 기기의 브라우저 저장소에만 남습니다.</li>
           <li>고속성장분석기는 제작자에게 저작권이 있는 자료입니다. 제작자에게 정식으로 받은 본인(학교) 파일만 쓰고, 다른 사람에게 파일을 넘기거나 분석 결과를 외부에 알리지 마세요. 이 앱에는 분석기 자료가 들어 있지 않습니다.</li>
           <li>결과는 분석기 계산을 그대로 따른 예측입니다. 실제 합격을 보장하지 않으며, 모집 요강과 함께 확인하세요.</li>
-          <li>학생 파일에 없는 내신 성적은 분석기에 들어 있는 기본값으로 계산합니다. 제2외국어 점수는 학생 파일에 있을 때만 들어갑니다.</li>
+          <li>내신을 반영하는 대학(고려대 교과, 연세대, 서울대 교과평가, 중앙대, 동국대 사범계 등)을 지원 계획에 담으면 내신을 넣으라고 묻습니다. 넣지 않으면 분석기 기본값으로 계산합니다. 교대는 분석기가 수능만으로 판정합니다.</li>
+          <li>학생별 지원 계획과 넣은 내신은 이 기기 브라우저에만 저장됩니다. 다른 컴퓨터로 옮길 때는 '계획 파일로 저장'을 씁니다.</li>
         </ul>
       </div>
     </section>
@@ -88,11 +92,13 @@
     <section id="workspace" hidden>
       <div class="tabs glass" role="tablist">
         <button class="tab" role="tab" id="tabStudent" aria-selected="true">학생별 지원 가능 대학</button>
+        <button class="tab" role="tab" id="tabPlan" aria-selected="false">지원 계획·상담지</button>
+        <button class="tab" role="tab" id="tabCmp" aria-selected="false">모집단위 비교</button>
         <button class="tab" role="tab" id="tabUnit" aria-selected="false">모집단위로 학생 찾기</button>
       </div>
 
       <div id="viewStudent" class="work">
-        <aside class="side">
+        <aside class="side" id="studentSideHost"><div id="studentSide">
           <div class="glass panel no-print" id="pickPanel">
             <h3>학생 고르기 <small id="stuCount"></small></h3>
             <div id="pickFile">
@@ -121,7 +127,8 @@
               <span class="calc-state" id="calcState"></span>
             </div>
           </div>
-        </aside>
+          <div class="glass panel no-print" id="nsBox" hidden></div>
+        </div></aside>
 
         <div class="content">
           <div class="glass summary" id="summary">
@@ -166,8 +173,18 @@
             <div class="res-head">
               <h3 id="resTitle">결과</h3>
               <div class="res-tools">
+                <label title="학생 누백보다 예상 누백이 지나치게 큰(너무 쉬운) 모집단위를 접어 둡니다">수준 맞춤
+                  <select id="levelSel">
+                    <option value="narrow">좁게</option>
+                    <option value="mid">보통</option>
+                    <option value="wide">넓게</option>
+                    <option value="off">끄기 (모두 보기)</option>
+                  </select>
+                </label>
                 <label>정렬
                   <select id="sortSel">
+                    <option value="fit">수준에 맞는 순 (예상 누백이 내 누백과 가까운 곳부터)</option>
+                    <option value="gap">지원선에 가까운 순 (점수 차)</option>
                     <option value="cutpct">예상 누백 순 (상위 모집단위부터)</option>
                     <option value="margin-desc">여유 많은 순</option>
                     <option value="margin-asc">여유 적은 순 (경계부터)</option>
@@ -179,8 +196,57 @@
                 <button class="btn small" id="btnCsv">CSV로 저장</button>
               </div>
             </div>
+            <div class="fold-note" id="foldNote"></div>
             <div class="tablewrap" id="tableWrap"></div>
             <div class="res-foot"><button class="btn" id="btnMore" hidden>100개 더 보기</button></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 지원 계획·상담지 -->
+      <div id="viewPlan" class="work" hidden>
+        <aside class="side" id="planSideHost"></aside>
+        <div class="content">
+          <div class="glass summary">
+            <div class="sum-top">
+              <h2 id="plWho">-</h2>
+              <div class="row-btns">
+                <span id="plNav"><button class="btn icon" id="plPrev" title="이전 학생" aria-label="이전 학생">◀</button> <button class="btn icon" id="plNext" title="다음 학생" aria-label="다음 학생">▶</button></span>
+                <button class="btn small" id="plPrint">이 학생 상담지 인쇄</button>
+                <button class="btn small" id="plClass">반 전체 상담지 인쇄</button>
+              </div>
+            </div>
+            <div class="row-btns">
+              <label class="check"><input type="checkbox" id="plOnly" checked> 반 전체 인쇄는 계획을 담은 학생만</label>
+              <span class="calc-state" id="plState"></span>
+              <span class="spacer"></span>
+              <button class="btn small" id="plExport" title="모든 학생의 계획과 내신을 파일로 저장 (다른 컴퓨터로 옮길 때)">계획 파일로 저장</button>
+              <button class="btn small" id="plImport">계획 파일 불러오기</button>
+              <input type="file" id="plFile" accept=".json,application/json" hidden>
+            </div>
+            <p class="calc-state" style="margin:0">학생별 결과표의 ☆를 누르거나 상세 창에서 담습니다. 가·나·다군마다 하나를 '지원'으로 정할 수 있습니다. 계획은 이 기기 브라우저에만 저장됩니다.</p>
+          </div>
+          <div class="glass-light plan-wrap">
+            <div class="plan-empty" id="plEmpty">아직 담은 모집단위가 없습니다. <button class="linkbtn dark" id="plToList">학생별 지원 가능 대학</button>에서 ☆를 눌러 담으세요.</div>
+            <div class="plan-lost" id="plLost"></div>
+            <div class="pcols" id="plCols"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 모집단위 비교 -->
+      <div id="viewCmp" class="work" hidden>
+        <aside class="side" id="cmpSideHost"></aside>
+        <div class="content">
+          <div class="glass-light results">
+            <div class="res-head">
+              <h3>모집단위 나란히 비교 <small id="cmpWho"></small></h3>
+              <div class="res-tools">
+                <div class="cmp-find"><input class="inp light" id="cmpFind" placeholder="대학·학과 이름으로 넣기 (예: 경북대 전자)" autocomplete="off"><div class="unit-list light" id="cmpList" hidden></div></div>
+                <button class="btn small" id="cmpClear">모두 빼기</button>
+              </div>
+            </div>
+            <div class="tablewrap" id="cmpTable"></div>
           </div>
         </div>
       </div>
@@ -200,7 +266,7 @@
               <button class="btn primary" id="uRun" disabled>계산하기</button>
               <span class="calc-state" id="uState"></span>
             </div>
-            <p class="calc-state" style="margin:8px 0 0">학생 파일의 점수로 계산합니다(왼쪽 화면에서 고친 점수는 쓰지 않음).</p>
+            <p class="calc-state" style="margin:8px 0 0">학생 파일의 점수와 학생마다 넣어 둔 내신으로 계산합니다(왼쪽 화면에서 고친 수능 점수는 쓰지 않음).</p>
           </div>
         </aside>
         <div class="content">
@@ -223,6 +289,9 @@
 
   <div class="drawer-bg" id="drawerBg" hidden></div>
   <aside class="drawer" id="drawer" hidden aria-modal="true" role="dialog" aria-labelledby="dTitle"></aside>
+  <div class="drawer-bg" id="dlgBg" hidden></div>
+  <div class="dlg" id="dlg" role="dialog" aria-modal="true" hidden></div>
+  <div id="printArea"></div>
   <div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

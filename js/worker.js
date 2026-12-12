@@ -29,12 +29,13 @@ self.onmessage = async (ev) => {
           lines: a.lines,
           bases: BASES.map((b, i) => ({ ...b, pctName: a.cols[i].pctName })),
           warnings: [...a.wb.warn],
+          naesin: a.ns ? a.ns.slots : [],
         },
       });
     } else if (m.type === 'compute') {
       if (!an) throw new Error('분석기 파일을 먼저 불러오세요.');
       const t0 = performance.now();
-      const res = an.compute(m.scores);
+      const res = an.compute(m.scores, m.naesin);
       const derived = res.derived.map((d) => ({
         key: d.key,
         pct: typeof d.pct === 'number' ? d.pct : null,
@@ -45,12 +46,12 @@ self.onmessage = async (ev) => {
       }));
       const transfer = [];
       for (const b of res.bases) transfer.push(b.verdict.buffer, b.score.buffer);
-      send({ type: 'result', id: m.id, ms: Math.round(performance.now() - t0), derived, verdictNames: res.verdictNames, bases: res.bases }, transfer);
+      send({ type: 'result', id: m.id, ms: Math.round(performance.now() - t0), derived, verdictNames: res.verdictNames, bases: res.bases, naesin: res.naesin }, transfer);
     } else if (m.type === 'batch') {
       if (!an) throw new Error('분석기 파일을 먼저 불러오세요.');
       const out = [];
       for (let i = 0; i < m.students.length; i++) {
-        out.push(an.computeSome(m.students[i].scores, m.units));
+        out.push(an.computeSome(m.students[i].scores, m.units, m.students[i].naesin));
         if (i % 5 === 4) send({ type: 'batchProgress', id: m.id, done: i + 1, total: m.students.length });
       }
       send({ type: 'batchResult', id: m.id, rows: out });

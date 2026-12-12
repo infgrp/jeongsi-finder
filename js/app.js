@@ -1,8 +1,9 @@
-// 화면: 파일 고르기, 학생 고르기, 점수 고치기, 필터·정렬, 상세 보기, CSV, 모집단위로 학생 찾기
+// 화면: 파일 고르기, 학생 고르기, 점수·내신 고치기, 필터·정렬, 상세 보기, CSV, 지원 계획·상담지, 모집단위 비교, 모집단위로 학생 찾기
 // 모든 계산은 이 브라우저 안(작업자 스레드)에서 한다. 네트워크를 쓰지 않는다.
 import { readStudents } from './students.js';
 import { subjectKey } from './subjects.js';
-import { saveFile, loadFile, removeFile } from './store.js';
+import { saveFile, loadFile, removeFile, savePlan, removePlan, allPlans } from './store.js';
+import { studentTemplate } from './xlsxwrite.js';
 
 const $ = (id) => document.getElementById(id);
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -67,7 +68,51 @@ const S = {
   calcSeq: 0,
   unitPick: [],
   batch: null,
+  plans: new Map(),   // 학생 열쇠 -> { key, ban, num, name, nsn: { 내신입력 행: 값 }, items: [...] }
+  ukIdx: new Map(),   // '대학|모집단위|군' -> 모집단위 번호 (분석기 판이 바뀌어도 계획을 찾기 위해)
+  slots: [],          // 분석기 내신 입력 칸
+  slotOfConv: new Map(),
+  cmp: [],            // 비교할 모집단위 (최대 3)
+  level: 'mid',       // 수준 맞춤
+  folded: 0,
 };
+S.sort = 'fit';
+
+// 수준 맞춤: 학생 누백보다 예상 누백이 지나치게 큰(너무 쉬운) 모집단위를 접는다.
+// 예상누백 > 내누백 × k + f 이면 접음. 예) 보통에서 내 누백 2 → 예상누백 9 넘는 곳은 접음
+const LEVELS = {
+  narrow: { k: 1.6, f: 2, label: '좁게' },
+  mid: { k: 2.5, f: 4, label: '보통' },
+  wide: { k: 4, f: 8, label: '넓게' },
+  off: null,
+};
+
+const stuKey = (st) => `${st.ban}-${st.num}-${st.name || ''}`;
+const curKey = () => (S.manual || S.cur < 0 ? 'manual' : stuKey(S.students[S.cur]));
+const ukOf = (u) => `${u.univ}|${u.major}|${u.gun}`;
+const gunLabel = (g) => (/^[가나다]$/.test(String(g)) ? g + '군' : String(g ?? ''));
+const isGND = (g) => /^[가나다]$/.test(String(g));
+
+function planOf(key, create = false) {
+  let rec = S.plans.get(key);
+  if (!rec && create) {
+    const st = key === 'manual' ? null : S.students.find((x) => stuKey(x) === key);
+    rec = { key, ban: st ? st.ban : null, num: st ? st.num : null, name: st ? st.name : '직접 넣은 점수', nsn: {}, items: [], updated: 0 };
+    S.plans.set(key, rec);
+  }
+  return rec || null;
+}
+function persist(rec) {
+  rec.updated = Date.now();
+  const empty = !rec.items.length && !Object.keys(rec.nsn).length;
+  if (empty) { S.plans.delete(rec.key); removePlan(rec.key).catch(() => {}); return; }
+  S.plans.set(rec.key, rec);
+  savePlan(rec).catch(() => toast('이 브라우저에 계획을 저장하지 못했습니다(저장 공간 부족 등).'));
+}
+const naesinOf = (key) => { const r = S.plans.get(key); return r ? { ...r.nsn } : {}; };
+const itemOf = (key, i) => { const r = S.plans.get(key); if (!r) return null; const k = ukOf(S.units[i]); return r.items.find((x) => x.uk === k) || null; };
+const slotOf = (u) => S.slotOfConv.get(String(u.conv ?? '')) || null;
+const isGyodae = (u) => String(u.kind) === '★교대';
 
 const defaultFilters = () => ({
   verdict: new Set([0, 1, 2]), gun: new Set(), sido: new Set(), sigun: '', univ: new Set(), univText: '',
@@ -144,6 +189,14 @@ async function loadAnalyzer(buf, info, remember) {
     S.units = meta.units;
     S.lines = meta.lines;
     S.keys = new Set(meta.subjects.filter((s) => !s.formula).map((s) => s.key));
+    S.ukIdx = new Map(S.units.map((u, i) => [ukOf(u), i]));
+    S.slots = meta.naesin || [];
+    S.slotOfConv = new Map();
+    for (const sl of S.slots) {
+      sl.univs = [...new Set(S.units.filter((u) => sl.convs.includes(String(u.conv ?? ''))).map((u) => u.univ))];
+      for (const c of sl.convs) S.slotOfConv.set(c, sl);
+    }
+    S.cmp = S.cmp.filter((i) => i < S.units.length);
     S.analyzerInfo = info;
     $('anTitle').textContent = meta.title || info.name;
     const warn = meta.warnings.length ? `<br>⚠ ${esc(meta.warnings.join(', '))}` : '';
@@ -275,6 +328,7 @@ function selectStudent(i) {
   groupsFromStudent(st);
   renderWho();
   renderScoreRows();
+  updateTabCounts();
   recompute();
 }
 
@@ -447,7 +501,7 @@ async function recompute() {
   const my = ++S.calcSeq;
   $('calcState').innerHTML = '<span class="spin" style="display:inline-block;vertical-align:-4px;width:12px;height:12px;border-width:2px"></span>계산 중…';
   try {
-    const r = await ask('compute', { scores: scoresFromGroups() });
+    const r = await ask('compute', { scores: scoresFromGroups(), naesin: naesinOf(curKey()) });
     if (my !== S.calcSeq) return;
     S.res = r;
     const cats = new Uint8Array(S.units.length);
@@ -457,8 +511,11 @@ async function recompute() {
     S.cats = cats;
     $('calcState').textContent = `계산 ${r.ms} ms`;
     renderDerived();
+    renderNaesin();
     S.shown = 100;
     renderResults();
+    if (!$('viewPlan').hidden) renderPlan();
+    if (!$('viewCmp').hidden) renderCmp();
   } catch (e) {
     if (my === S.calcSeq) { $('calcState').textContent = ''; toast('계산하지 못했습니다: ' + e.message); }
   }
@@ -629,6 +686,22 @@ const cutAt = (b, i, k) => S.lines[b].cut[i * 6 + k];
 const myScore = (b, i, k) => S.res.bases[b].score[i * 4 + k];
 const marginPct = (i) => { const n = cutAt(S.basis, i, 4), h = myScore(S.basis, i, 3); return isNum(n) && isNum(h) ? n - h : NaN; };
 
+// 지원선까지 점수 차: 적정 이상이면 '적정 +x', 아니면 바로 위 선까지 모자란 점수
+const LINE = ['적정', '예상', '소신'];
+function gapOf(b, i, G = myScore(b, i, 2)) {
+  const c = [cutAt(b, i, 0), cutAt(b, i, 1), cutAt(b, i, 2)];
+  if (!isNum(G) || !c.every(isNum)) return { txt: '-', cls: 'muted', key: Infinity, d: NaN };
+  if (G >= c[0]) return { txt: `적정 +${(G - c[0]).toFixed(2)}`, cls: 'plus', key: 1e9 + (G - c[0]), d: G - c[0], line: 0 };
+  const k = G >= c[1] ? 0 : G >= c[2] ? 1 : 2;
+  return { txt: `${LINE[k]}까지 −${(c[k] - G).toFixed(2)}`, cls: k === 2 ? 'minus' : 'near', key: c[k] - G, d: G - c[k], line: k };
+}
+function tooEasy(i) {
+  const L = LEVELS[S.level];
+  if (!L) return false;
+  const mp = myScore(S.basis, i, 3), cp = cutAt(S.basis, i, 4);
+  return isNum(mp) && isNum(cp) && cp > mp * L.k + L.f;
+}
+
 // 숫자 비교 (없는 값은 늘 맨 뒤)
 const cmpNum = (x, y, desc = false) => {
   const a = isNum(x), b = isNum(y);
@@ -641,7 +714,13 @@ function sortView(view) {
   const mg = new Float64Array(S.units.length);
   if (S.sort.startsWith('margin')) for (const i of view) mg[i] = marginPct(i);
   const gunRank = (i) => GUN_ORDER.indexOf(String(S.units[i].gun)) + 1 || 99;
+  const fit = new Float64Array(S.units.length);
+  if (S.sort === 'fit') for (const i of view) { const m = marginPct(i); fit[i] = isNum(m) ? Math.abs(m) : Infinity; }
+  const gk = new Float64Array(S.units.length);
+  if (S.sort === 'gap') for (const i of view) gk[i] = gapOf(b, i).key;
   const by = {
+    fit: (i, j) => fit[i] - fit[j] || cmpNum(cutAt(b, i, 4), cutAt(b, j, 4)),
+    gap: (i, j) => gk[i] - gk[j] || cmpNum(cutAt(b, i, 4), cutAt(b, j, 4)),
     cutpct: (i, j) => cmpNum(cutAt(b, i, 4), cutAt(b, j, 4)),
     'margin-desc': (i, j) => cmpNum(mg[i], mg[j], true),
     'margin-asc': (i, j) => cmpNum(mg[i], mg[j]),
@@ -676,9 +755,11 @@ function renderResults() {
   const counts = [0, 0, 0, 0, 0];
   const view = [];
   const viewGun = new Map();
+  let folded = 0;
   for (let i = 0; i < S.units.length; i++) {
     const u = S.units[i];
     if (!passFilters(u, f, terms, true, i)) continue;
+    if (tooEasy(i)) { if (f.verdict.has(S.cats[i])) folded++; continue; }
     counts[S.cats[i]]++;
     if (f.verdict.has(S.cats[i])) {
       view.push(i);
@@ -690,7 +771,12 @@ function renderResults() {
   S.view = view;
   renderSummary(counts, viewGun);
   const bl = S.meta.bases[S.basis];
+  S.folded = folded;
   $('resTitle').innerHTML = `조건에 맞는 모집단위 ${view.length.toLocaleString()}개<small>누백은 ${esc(bl.label)} 응시자 기준</small>`;
+  $('foldNote').innerHTML = folded
+    ? `학생 수준보다 지나치게 쉬운 ${folded.toLocaleString()}곳은 접어 두었습니다 (수준 맞춤: ${LEVELS[S.level].label}). <button class="linkbtn" data-level="off">모두 펼치기</button>`
+    : (S.level === 'off' ? '수준 맞춤을 끈 상태입니다. <button class="linkbtn" data-level="mid">보통으로 켜기</button>' : '');
+  $('levelSel').value = S.level;
   $('sortSel').value = S.sort;
   renderTable();
 }
@@ -707,7 +793,11 @@ function renderTable() {
   }
   const n = Math.min(view.length, S.shown);
   const arrow = (k) => (S.sort === k || (k === 'margin' && S.sort.startsWith('margin')) ? '<span class="arr">▼</span>' : '');
+  const key = curKey();
+  const rec = S.plans.get(key);
+  const saved = new Map(rec ? rec.items.map((x) => [x.uk, x.status]) : []);
   let html = `<table class="res"><thead><tr>
+    <th class="c" title="지원 계획에 담기">담기</th>
     <th data-sort="verdict">판정${arrow('verdict')}</th>
     <th data-sort="gun">군${arrow('gun')}</th>
     <th data-sort="univ">대학 · 모집단위${arrow('univ')}</th>
@@ -715,6 +805,7 @@ function renderTable() {
     <th data-sort="cap" class="num">인원${arrow('cap')}</th>
     <th class="num" title="수능+내신 환산점수 (대학마다 만점이 다름)">내 점수</th>
     <th class="num" title="적정 · 예상 · 소신 점수">적정 · 예상 · 소신</th>
+    <th data-sort="gap" class="num" title="바로 위 지원선까지 모자란 환산점수 (적정 이상이면 적정보다 높은 점수)">점수 차${arrow('gap')}</th>
     <th data-sort="mine" class="num" title="내 환산점수를 누적 백분위로 바꾼 값 (작을수록 상위)">내 누백${arrow('mine')}</th>
     <th data-sort="cutpct" class="num" title="예상점수의 누적 백분위">예상 누백${arrow('cutpct')}</th>
     <th data-sort="margin" class="num" title="예상 누백 − 내 누백 (클수록 여유)">여유${arrow('margin')}</th>
@@ -729,7 +820,10 @@ function renderTable() {
     if (String(u.kind).startsWith('★')) tags.push(`<span class="tag">${esc(String(u.kind).replace('★', ''))}</span>`);
     const mg = marginPct(i);
     const past = S.lines[b].past[i * np * 2];
-    html += `<tr data-i="${i}">
+    const gp = gapOf(b, i);
+    const sv = saved.get(ukOf(u));
+    html += `<tr data-i="${i}"${sv ? ' class="saved"' : ''}>
+      <td class="c"><button class="star${sv === 'apply' ? ' apply' : ''}" data-star="${i}" aria-pressed="${!!sv}" title="${sv ? (sv === 'apply' ? '지원으로 정함 (누르면 계획에서 뺌)' : '계획에 담김 (누르면 뺌)') : '지원 계획에 담기'}">${sv ? '★' : '☆'}</button></td>
       <td>${badge(i)}</td>
       <td class="c"><span class="gun">${esc(u.gun)}</span></td>
       <td><div class="u-name">${esc(u.univ)}</div><div class="u-major">${esc(u.major)}${tags.join('')}</div></td>
@@ -737,6 +831,7 @@ function renderTable() {
       <td class="num">${capText(u.cap)}</td>
       <td class="num mine">${f2(myScore(b, i, 2))}</td>
       <td class="num cut3">${f2(cutAt(b, i, 0))} · <b>${f2(cutAt(b, i, 1))}</b> · ${f2(cutAt(b, i, 2))}</td>
+      <td class="num gap ${gp.cls}">${gp.txt}</td>
       <td class="num">${f2(myScore(b, i, 3))}</td>
       <td class="num">${f2(cutAt(b, i, 4))}</td>
       <td class="num ${isNum(mg) ? (mg >= 0 ? 'plus' : 'minus') : 'muted'}">${signed(mg)}</td>
@@ -757,6 +852,12 @@ function wireTable() {
       const k = th.dataset.sort;
       S.sort = k === 'margin' ? (S.sort === 'margin-desc' ? 'margin-asc' : 'margin-desc') : k;
       renderResults();
+      return;
+    }
+    const star = e.target.closest('[data-star]');
+    if (star) {
+      const i = Number(star.dataset.star);
+      if (itemOf(curKey(), i)) unsaveUnit(i); else saveUnit(i, 'cand');
       return;
     }
     const tr = e.target.closest('tr[data-i]');
@@ -793,12 +894,14 @@ function openDrawer(i) {
     <h2 id="dTitle">${esc(u.univ)}</h2>
     <p class="sub">${esc(u.major)} · ${esc(/^[가나다]$/.test(String(u.gun)) ? u.gun + '군' : u.gun)} · ${esc(u.sido)} ${esc(u.sigun)} · 모집 ${isNum(u.cap) && u.cap >= 1 ? u.cap + '명' : capText(u.cap)}</p>
     <div><span class="badge ${CATS[c].cls}">${esc(t)}</span></div>
+    ${drawerActions(i)}
     ${meter}
     <dl class="kv">
       <dt>내 점수</dt><dd>${f2(G)} <span class="u-sub">(수능 ${f2(myScore(b, i, 0))} + 내신 ${f2(myScore(b, i, 1))})</span></dd>
       <dt>적정 / 예상 / 소신</dt><dd>${f2(J)} / ${f2(K)} / ${f2(L)}</dd>
-      <dt>예상점수와 차이</dt><dd class="${isNum(G - K) ? (G - K >= 0 ? 'plus' : 'minus') : ''}">${signed(G - K)}</dd>
+      <dt>지원선과 차이</dt><dd>적정 <span class="${isNum(G - J) ? (G - J >= 0 ? 'plus' : 'minus') : ''}">${signed(G - J)}</span> · 예상 <span class="${isNum(G - K) ? (G - K >= 0 ? 'plus' : 'minus') : ''}">${signed(G - K)}</span> · 소신 <span class="${isNum(G - L) ? (G - L >= 0 ? 'plus' : 'minus') : ''}">${signed(G - L)}</span></dd>
     </dl>
+    ${drawerNaesin(i)}
     <h4>누적 백분위 (작을수록 상위)</h4>
     <table class="mini"><thead><tr><th>기준</th><th>내 누백</th><th>적정</th><th>예상</th><th>소신</th><th>전국 등수</th></tr></thead><tbody>${baseRows}</tbody></table>
     <h4>과거 입시 결과 (${esc(S.meta.bases[b].label)} 응시자 기준 누백)</h4>
@@ -816,7 +919,566 @@ function openDrawer(i) {
   $('drawerBg').hidden = false;
   $('dClose').focus();
 }
-function closeDrawer() { $('drawer').hidden = true; $('drawerBg').hidden = true; }
+function closeDrawer() { $('drawer').hidden = true; $('drawerBg').hidden = true; S.drawerI = -1; }
+
+function drawerActions(i) {
+  S.drawerI = i;
+  const u = S.units[i];
+  const it = itemOf(curKey(), i);
+  const inCmp = S.cmp.includes(i);
+  const apply = it && it.status === 'apply';
+  return `<div class="d-actions">
+      <button class="btn small ${it ? 'on' : ''}" data-act="save">${it ? '★ 계획에 담김 · 빼기' : '☆ 지원 계획에 담기'}</button>
+      ${isGND(u.gun) ? `<button class="btn small ${apply ? 'on' : ''}" data-act="apply">${apply ? `✔ ${gunLabel(u.gun)} 지원으로 정함` : `${gunLabel(u.gun)} 지원으로 정하기`}</button>` : ''}
+      <button class="btn small ${inCmp ? 'on' : ''}" data-act="cmp">${inCmp ? '⇆ 비교에서 빼기' : '⇆ 비교에 넣기'}</button>
+    </div>
+    ${it ? `<label class="d-memo">상담 메모<textarea class="memo" data-act="memo" rows="2" placeholder="예: 학생 희망 1순위, 부모님과 상의 필요">${esc(it.memo || '')}</textarea></label>` : ''}`;
+}
+
+function nsHint(sl, short = false) {
+  if (sl.max !== null) return `만점 ${sl.max}`;
+  if (short) {
+    // '평균 이상 → 0 · … · 극히 불리 → -6' 을 '0 / -3 / -6' 처럼 줄인다
+    const nums = [...new Set(S.slots.filter((x) => x.hint && x.univs.some((v) => sl.univs.includes(v))).map((x) => (/→\s*(-?\d+(\.\d+)?)/.exec(x.hint) || [])[1]).filter(Boolean))];
+    if (nums.length) return `교과평가 ${nums.join(' / ')}`;
+  }
+  // 서울대 교과평가처럼 만점 대신 안내 글이 있는 칸: 같은 대학 칸들의 안내를 모은다
+  const hints = S.slots.filter((x) => x.hint && x.univs.some((v) => sl.univs.includes(v))).map((x) => x.hint);
+  return hints.length ? hints.join(' · ') : '';
+}
+const r2s = (x) => String(Math.round(x * 100) / 100);
+function nsNow(row) { return S.res && S.res.naesin ? S.res.naesin.find((x) => x.row === row) || null : null; }
+
+function naesinInput(sl, rec, cls = 'inp', short = false) {
+  const now = nsNow(sl.row);
+  const v = rec && isNum(rec.nsn[sl.row]) ? rec.nsn[sl.row] : '';
+  const def = now && isNum(now.def) ? r2s(now.def) : '';
+  const ph = short ? def : def ? `기본 ${def}` : '기본값 없음';
+  return `<input class="${cls}" type="number" step="any" data-ns="${sl.row}" value="${v}" placeholder="${ph}" title="비우면 분석기 기본값${def ? ' ' + def : ''}" aria-label="${esc(sl.name)} 내신">`;
+}
+
+function drawerNaesin(i) {
+  const u = S.units[i];
+  const sl = slotOf(u);
+  if (sl) {
+    const rec = S.plans.get(curKey());
+    const now = nsNow(sl.row);
+    return `<h4>내신 (이 모집단위는 내신을 반영합니다)</h4>
+      <div class="ns-one">${naesinInput(sl, rec, 'inp light')}<span class="u-sub">${esc(nsHint(sl))}${now && isNum(now.val) ? ` · 지금 쓰인 값 ${r2s(now.val)}` : ''}</span></div>
+      <p class="u-sub">비우면 분석기 기본값으로 계산합니다. 같은 칸을 쓰는 환산식: ${esc(sl.convs.join(', '))}</p>`;
+  }
+  if (isGyodae(u)) return `<h4>내신</h4><p class="u-sub">이 분석기는 교대를 수능 환산점수만으로 판정합니다. 학생부(내신) 반영 방법은 모집 요강에서 따로 확인하세요. 내신 등급은 상담 메모에 적어 둘 수 있습니다.</p>`;
+  return '';
+}
+
+// ------------------------------------------------------------------ 지원 계획 담기
+function saveUnit(i, status = 'cand', quiet = false) {
+  const key = curKey();
+  const rec = planOf(key, true);
+  const u = S.units[i];
+  const k = ukOf(u);
+  let it = rec.items.find((x) => x.uk === k);
+  const isNew = !it;
+  if (!it) { it = { uk: k, univ: u.univ, major: u.major, gun: String(u.gun ?? ''), status: 'cand', memo: '', at: Date.now() }; rec.items.push(it); }
+  if (status === 'apply' && isGND(it.gun)) {
+    for (const x of rec.items) if (x.gun === it.gun && x.status === 'apply') x.status = 'cand';
+    it.status = 'apply';
+  } else it.status = 'cand';
+  persist(rec);
+  refreshMarks();
+  if (quiet) return;
+  if (isNew) toast(`${u.univ} ${u.major} — ${status === 'apply' ? gunLabel(u.gun) + ' 지원으로 정했습니다' : '지원 계획에 담았습니다'}`);
+  const sl = slotOf(u);
+  if (sl && !isNum(rec.nsn[sl.row])) askNaesin(i, sl);
+  else if (isNew && isGyodae(u)) askGyodae(i);
+}
+function unsaveUnit(i) {
+  const rec = S.plans.get(curKey());
+  if (!rec) return;
+  const k = ukOf(S.units[i]);
+  rec.items = rec.items.filter((x) => x.uk !== k);
+  persist(rec);
+  refreshMarks();
+}
+function refreshMarks() {
+  if (S.res) renderTable();
+  if (S.drawerI >= 0 && !$('drawer').hidden) openDrawer(S.drawerI);
+  if (!$('viewPlan').hidden) renderPlan();
+  if (!$('viewCmp').hidden) renderCmp();
+  renderNaesin();
+  updateTabCounts();
+}
+function setNaesinValue(row, v) {
+  const rec = planOf(curKey(), true);
+  if (isNum(v)) rec.nsn[row] = v; else delete rec.nsn[row];
+  persist(rec);
+}
+
+// 대화 상자 (내신 넣기 등)
+function openDlg(html, onOk) {
+  const d = $('dlg');
+  d.innerHTML = html;
+  d.hidden = false;
+  $('dlgBg').hidden = false;
+  const first = d.querySelector('input, textarea');
+  (first || d.querySelector('button')).focus();
+  const close = () => { d.hidden = true; $('dlgBg').hidden = true; d.onclick = null; d.onkeydown = null; };
+  d.onclick = (e) => {
+    const b = e.target.closest('button[data-dlg]');
+    if (!b) return;
+    if (b.dataset.dlg === 'ok') onOk(d);
+    close();
+  };
+  d.onkeydown = (e) => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { onOk(d); close(); }
+  };
+}
+
+function askNaesin(i, sl) {
+  const u = S.units[i];
+  const now = nsNow(sl.row);
+  const same = S.units.filter((x) => sl.convs.includes(String(x.conv ?? ''))).length;
+  const def = now && isNum(now.def) ? r2s(now.def) : '';
+  openDlg(`<h3>내신을 넣어 주세요</h3>
+    <p><b>${esc(u.univ)} ${esc(u.major)}</b>은(는) 분석기에서 <b>내신을 반영</b>합니다. 넣지 않으면 분석기 기본값(${def || '없음'})으로 계산합니다.</p>
+    <label class="field dark">내신 점수 <span class="u-sub">${esc(nsHint(sl))}</span>
+      <input class="inp light" type="number" step="any" id="dlgNs" placeholder="${def ? '기본 ' + def : ''}"></label>
+    <p class="u-sub">이 칸은 ${esc(sl.univs.join(', '))} 모집단위 ${same}개(${esc(sl.convs.join(', '))})에 함께 쓰입니다. ${sl.max !== null ? '대입정보포털이나 대학 계산기로 구한 이 대학 방식의 내신 점수를 넣으세요.' : '위 안내에 맞는 점수를 넣으세요.'}</p>
+    <div class="dlg-btns"><button class="btn small" data-dlg="cancel">기본값으로 두기</button><button class="btn small primary" data-dlg="ok">저장하고 다시 계산</button></div>`, (d) => {
+    const v = d.querySelector('#dlgNs').value.trim();
+    if (v === '') return;
+    const x = Number(v);
+    if (!isNum(x)) return;
+    if (sl.max !== null && (x > sl.max || x < 0)) toast(`만점(${sl.max})을 넘거나 음수입니다. 그대로 넣었으니 확인해 주세요.`);
+    setNaesinValue(sl.row, x);
+    recompute();
+  });
+}
+
+function askGyodae(i) {
+  const u = S.units[i];
+  openDlg(`<h3>교대 내신 메모</h3>
+    <p><b>${esc(u.univ)} ${esc(u.major)}</b>: 이 분석기는 교대를 <b>수능 환산점수만으로</b> 판정합니다. 학생부(내신)는 판정에 들어가지 않으니, 모집 요강의 내신 반영 방법을 따로 확인하세요.</p>
+    <label class="field dark">상담용 내신 메모 (판정에는 쓰이지 않음)
+      <input class="inp light" id="dlgMemo" placeholder="예: 전 과목 평균 2.1등급, 출결 양호"></label>
+    <div class="dlg-btns"><button class="btn small" data-dlg="cancel">건너뛰기</button><button class="btn small primary" data-dlg="ok">메모 저장</button></div>`, (d) => {
+    const v = d.querySelector('#dlgMemo').value.trim();
+    if (!v) return;
+    const it = itemOf(curKey(), i);
+    if (!it) return;
+    it.memo = (it.memo ? it.memo + ' / ' : '') + '내신: ' + v;
+    persist(S.plans.get(curKey()));
+    refreshMarks();
+  });
+}
+
+// 왼쪽 점수 칸 아래: 내신 칸 (담은 모집단위에 쓰이는 칸 + 모두 보기)
+const shortUniv = (x) => x.replace(/여자대학교$/, '여대').replace(/대학교$/, '대');
+function renderNaesin() {
+  const box = $('nsBox');
+  if (!box) return;
+  if (!S.slots.length || !S.meta) { box.hidden = true; return; }
+  box.hidden = false;
+  if (box.contains(document.activeElement)) return;   // 입력 중에는 다시 그리지 않음
+  const key = curKey();
+  const rec = S.plans.get(key);
+  const used = new Set();
+  if (rec) for (const it of rec.items) { const i = S.ukIdx.get(it.uk); if (i !== undefined) { const sl = slotOf(S.units[i]); if (sl) used.add(sl.row); } }
+  for (const r of Object.keys(rec ? rec.nsn : {})) used.add(Number(r));
+  const row = (sl) => {
+    const now = nsNow(sl.row);
+    return `<tr><td><b>${esc(sl.univs.map(shortUniv).join('·'))}</b><div class="u-sub2" title="${esc(nsHint(sl))}">${esc(sl.name)}${sl.convs.length > 1 ? ` 외 ${sl.convs.length - 1}` : ''} · ${esc(nsHint(sl, true))}</div></td>
+      <td>${naesinInput(sl, rec, 'inp', true)}</td><td class="d">${now && isNum(now.val) ? r2s(now.val) : '-'}</td></tr>`;
+  };
+  const top = S.slots.filter((sl) => used.has(sl.row));
+  const rest = S.slots.filter((sl) => !used.has(sl.row));
+  const open = box.querySelector('details[open]') ? ' open' : '';
+  box.innerHTML = `<h3>내신 <small>반영하는 대학만 · 비우면 기본값</small></h3>
+    ${top.length ? `<table class="scores ns"><thead><tr><th>대학 (환산식)</th><th>내신</th><th class="d">쓰인 값</th></tr></thead><tbody>${top.map(row).join('')}</tbody></table>` : '<p class="calc-state">담은 모집단위 중 내신을 반영하는 곳이 없습니다. 내신 반영 대학을 담으면 여기에 칸이 생깁니다.</p>'}
+    ${rest.length ? `<details class="ns-more"${open}><summary>내신 반영 대학 모두 보기 (${rest.length})</summary><table class="scores ns"><tbody>${rest.map(row).join('')}</tbody></table></details>` : ''}`;
+}
+let nsTimer = 0;
+function onNaesinInput(e) {
+  const t = e.target.closest('input[data-ns]');
+  if (!t) return;
+  const v = t.value.trim();
+  setNaesinValue(Number(t.dataset.ns), v === '' ? null : Number(v));
+  clearTimeout(nsTimer);
+  nsTimer = setTimeout(recompute, 450);
+}
+
+// ------------------------------------------------------------------ 지원 계획 화면
+function planUnits(rec) {
+  const out = [];
+  const lost = [];
+  if (!rec) return { out, lost };
+  for (const it of rec.items) {
+    const i = S.ukIdx.get(it.uk);
+    if (i === undefined) lost.push(it); else out.push({ it, i });
+  }
+  return { out, lost };
+}
+
+function renderPlan() {
+  if (!S.meta) return;
+  if ($('plCols').contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return;
+  const key = curKey();
+  const rec = S.plans.get(key);
+  const st = S.manual || S.cur < 0 ? null : S.students[S.cur];
+  $('plWho').innerHTML = st ? `${st.ban}반 ${st.num}번 ${esc(st.name)}<small>${st.rank !== null && st.rank !== undefined && st.rank !== '' ? '전체석차 ' + esc(st.rank) : ''}</small>` : '직접 넣은 점수';
+  $('plNav').hidden = !st;
+  $('plClass').disabled = !st;
+  $('plClass').textContent = st ? `${st.ban}반 전체 상담지 인쇄` : '반 전체 상담지 인쇄';
+  const { out, lost } = planUnits(rec);
+  const b = S.basis;
+  const cols = [['가', '가군'], ['나', '나군'], ['다', '다군'], ['etc', '그 밖 (군외·전문대 등)']];
+  const card = ({ it, i }) => {
+    const u = S.units[i];
+    const c = S.res ? S.cats[i] : 4;
+    const vt = S.res ? S.res.verdictNames[S.res.bases[0].verdict[i]] : '';
+    const gp = S.res ? gapOf(b, i) : { txt: '-', cls: 'muted' };
+    const sl = slotOf(u);
+    const nsMissing = sl && !(rec && isNum(rec.nsn[sl.row]));
+    return `<div class="pcard${it.status === 'apply' ? ' apply' : ''}" data-i="${i}">
+      <div class="pc-top"><span class="badge ${CATS[c].cls}" title="${esc(vt)}">${CATS[c].label}</span>${it.status === 'apply' ? '<span class="pc-apply">지원</span>' : '<span class="pc-cand">후보</span>'}</div>
+      <div class="u-name">${esc(u.univ)}</div><div class="u-major">${esc(u.major)}</div>
+      <div class="pc-num"><span class="${gp.cls}">${gp.txt}</span><br>내 누백 ${S.res ? f2(myScore(b, i, 3)) : '-'} · 예상 누백 ${f2(cutAt(b, i, 4))}</div>
+      ${sl ? `<div class="pc-ns${nsMissing ? ' warn' : ''}">${nsMissing ? '⚠ 내신 미입력 (기본값으로 계산)' : '내신 반영 (입력함)'}</div>` : ''}
+      ${isGyodae(u) ? '<div class="pc-ns">교대: 수능만으로 판정</div>' : ''}
+      <textarea class="memo" data-memo="${esc(it.uk)}" rows="2" placeholder="상담 메모">${esc(it.memo || '')}</textarea>
+      <div class="pc-btns">
+        ${isGND(u.gun) ? `<button class="btn small" data-pact="apply">${it.status === 'apply' ? '후보로 되돌리기' : '지원으로 정하기'}</button>` : ''}
+        <button class="btn small" data-pact="open">자세히</button>
+        <button class="btn small" data-pact="cmp">${S.cmp.includes(i) ? '비교 빼기' : '비교'}</button>
+        <button class="btn small" data-pact="del" title="계획에서 빼기">빼기</button>
+      </div></div>`;
+  };
+  const rank = (x) => (x.it.status === 'apply' ? 0 : 1);
+  $('plCols').innerHTML = cols.map(([g, label]) => {
+    const list = out.filter(({ it }) => (g === 'etc' ? !isGND(it.gun) : it.gun === g)).sort((p, q) => rank(p) - rank(q) || cmpNum(cutAt(b, p.i, 4), cutAt(b, q.i, 4)));
+    if (g === 'etc' && !list.length) return '';
+    const ap = list.find((x) => x.it.status === 'apply');
+    return `<div class="pcol"><h4>${label} <small>${ap ? '지원 정함' : list.length ? `후보 ${list.length}` : ''}</small></h4>${list.length ? list.map(card).join('') : '<div class="pempty">아직 없음</div>'}</div>`;
+  }).join('');
+  $('plLost').innerHTML = lost.length ? `⚠ 지금 분석기에서 찾지 못한 모집단위 ${lost.length}개: ${lost.map((x) => esc(x.univ + ' ' + x.major)).join(', ')} <button class="linkbtn" data-lost="1">목록에서 지우기</button>` : '';
+  $('plEmpty').hidden = out.length > 0 || lost.length > 0;
+  updateTabCounts();
+}
+
+function wirePlan() {
+  $('plCols').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-pact]');
+    if (!b) return;
+    const i = Number(b.closest('.pcard').dataset.i);
+    const act = b.dataset.pact;
+    if (act === 'apply') { const it = itemOf(curKey(), i); saveUnit(i, it && it.status === 'apply' ? 'cand' : 'apply', true); }
+    else if (act === 'del') unsaveUnit(i);
+    else if (act === 'open') openDrawer(i);
+    else if (act === 'cmp') toggleCmp(i);
+  });
+  let mt = 0;
+  $('plCols').addEventListener('input', (e) => {
+    const t = e.target.closest('textarea[data-memo]');
+    if (!t) return;
+    const rec = S.plans.get(curKey());
+    const it = rec && rec.items.find((x) => x.uk === t.dataset.memo);
+    if (!it) return;
+    it.memo = t.value;
+    clearTimeout(mt);
+    mt = setTimeout(() => persist(rec), 400);
+  });
+  $('plLost').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-lost]')) return;
+    const rec = S.plans.get(curKey());
+    if (!rec) return;
+    rec.items = rec.items.filter((x) => S.ukIdx.has(x.uk));
+    persist(rec);
+    renderPlan();
+  });
+  $('plPrev').addEventListener('click', () => $('prevStu').click());
+  $('plNext').addEventListener('click', () => $('nextStu').click());
+  $('plPrint').addEventListener('click', printCurrent);
+  $('plClass').addEventListener('click', printClass);
+  $('plExport').addEventListener('click', exportPlans);
+  $('plImport').addEventListener('click', () => $('plFile').click());
+  $('plFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importPlans(f); });
+  $('plToList').addEventListener('click', () => selectTab('student'));
+}
+
+function updateTabCounts() {
+  const rec = S.plans.get(curKey());
+  const n = rec ? rec.items.length : 0;
+  $('tabPlan').innerHTML = `지원 계획·상담지${n ? ` <span class="cnt">${n}</span>` : ''}`;
+  $('tabCmp').innerHTML = `모집단위 비교${S.cmp.length ? ` <span class="cnt">${S.cmp.length}</span>` : ''}`;
+}
+
+// ------------------------------------------------------------------ 모집단위 비교
+function toggleCmp(i) {
+  if (S.cmp.includes(i)) S.cmp = S.cmp.filter((x) => x !== i);
+  else {
+    if (S.cmp.length >= 3) { toast('비교는 3개까지입니다. 하나를 빼고 넣어 주세요.'); return; }
+    S.cmp.push(i);
+    if ($('viewCmp').hidden) toast(`비교에 넣었습니다 (${S.cmp.length}/3). '모집단위 비교' 탭에서 봅니다.`);
+  }
+  updateTabCounts();
+  if (S.drawerI >= 0 && !$('drawer').hidden) openDrawer(S.drawerI);
+  if (!$('viewPlan').hidden) renderPlan();
+  if (!$('viewCmp').hidden) renderCmp();
+}
+
+function renderCmp() {
+  if (!S.meta) return;
+  const list = S.cmp;
+  const b = S.basis;
+  const st = S.manual || S.cur < 0 ? null : S.students[S.cur];
+  $('cmpWho').textContent = st ? `${st.ban}반 ${st.num}번 ${st.name} 학생 점수로 계산 · 누백은 ${S.meta.bases[b].label} 기준` : '직접 넣은 점수로 계산';
+  if (!list.length) { $('cmpTable').innerHTML = '<div class="empty">비교할 모집단위를 2~3개 넣으세요. 결과표나 상세 창의 ‘비교에 넣기’, 또는 위 찾기 칸을 씁니다.</div>'; return; }
+  const np = S.lines[b].np;
+  const U = list.map((i) => S.units[i]);
+  const kvv = (v) => (v === null || v === undefined || v === '' ? '-' : isNum(v) ? r2s(v) : esc(v));
+  const pct = (x) => (isNum(x) ? Math.round(x * 1000) / 10 + '%' : kvv(x));
+  const rows = [
+    ['판정', (i) => (S.res ? `<span class="badge ${CATS[S.cats[i]].cls}">${esc(S.res.verdictNames[S.res.bases[0].verdict[i]])}</span>` : '-')],
+    ['모집군 · 지역', (i, u) => `${esc(gunLabel(u.gun))} · ${esc(u.sido)} ${esc(u.sigun)}`],
+    ['모집 인원', (i, u) => capText(u.cap)],
+    ['내 점수 (수능+내신)', (i) => (S.res ? `<b>${f2(myScore(b, i, 2))}</b> <span class="u-sub">(${f2(myScore(b, i, 0))} + ${f2(myScore(b, i, 1))})</span>` : '-')],
+    ['적정 · 예상 · 소신', (i) => `${f2(cutAt(b, i, 0))} · <b>${f2(cutAt(b, i, 1))}</b> · ${f2(cutAt(b, i, 2))}`],
+    ['점수 차', (i) => { if (!S.res) return '-'; const g = gapOf(b, i); return `<span class="${g.cls}">${g.txt}</span>`; }],
+    ['내 누백 / 예상 누백', (i) => `${S.res ? f2(myScore(b, i, 3)) : '-'} / ${f2(cutAt(b, i, 4))}`],
+    ['여유 (예상누백−내누백)', (i) => { if (!S.res) return '-'; const m = marginPct(i); return `<span class="${isNum(m) ? (m >= 0 ? 'plus' : 'minus') : ''}">${signed(m)}</span>`; }],
+    ...S.lines[b].pastLabel.map((lab, k) => [`입결 ${lab} (합격권 / 70%)`, (i) => `${f2(S.lines[b].past[i * np * 2 + k])} / ${f2(S.lines[b].past[i * np * 2 + np + k])}`]),
+    ['선발 유형', (i, u) => kvv(u.sel)],
+    ['수학·탐구 지정', (i, u) => kvv(u.sutam)],
+    ['수능 요소', (i, u) => kvv(u.elem)],
+    ['반영 조합', (i, u) => kvv(u.combo)],
+    ['필수 / 선택', (i, u) => `${kvv(u.req)} / ${kvv(u.opt)}`],
+    ['가중 선택', (i, u) => kvv(u.wsel)],
+    ['탐구 과목 수', (i, u) => kvv(u.tamN)],
+    ['배점 국/수/탐', (i, u) => [u.wK, u.wM, u.wT].map(kvv).join(' / ')],
+    ['구성비 국/수/탐', (i, u) => [u.rK, u.rM, u.rT].map(pct).join(' / ')],
+    ['영어 등급별 점수 1~5', (i, u) => (u.eng || []).slice(0, 5).map((x) => (isNum(x) ? r2s(x) : '-')).join(' · ')],
+    ['내신', (i, u) => { const sl = slotOf(u); if (sl) { const now = nsNow(sl.row); return `반영 (${esc(nsHint(sl))})${now && isNum(now.val) ? ' · 쓰인 값 ' + r2s(now.val) : ''}`; } return isGyodae(u) ? '교대: 수능만으로 판정' : '반영 안 함'; }],
+    ['대학 구분 · 학과 특성', (i, u) => `${kvv(u.kind)} · ${kvv(u.trait)}`],
+  ];
+  const key = curKey();
+  $('cmpTable').innerHTML = `<table class="cmp"><thead><tr><th></th>${list.map((i, k) => `<th><div class="u-name">${esc(U[k].univ)}</div><div class="u-major">${esc(U[k].major)}</div>
+      <div class="cmp-btns"><button class="btn small" data-cact="save" data-i="${i}">${itemOf(key, i) ? '★ 담김' : '☆ 담기'}</button><button class="btn small" data-cact="open" data-i="${i}">자세히</button><button class="btn small" data-cact="del" data-i="${i}">빼기</button></div></th>`).join('')}</tr></thead>
+    <tbody>${rows.map(([lab, f]) => `<tr><th>${esc(lab)}</th>${list.map((i, k) => `<td>${f(i, U[k])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
+function renderCmpList() {
+  const terms = $('cmpFind').value.trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) { $('cmpList').innerHTML = ''; $('cmpList').hidden = true; return; }
+  $('cmpList').hidden = false;
+  const out = [];
+  for (let i = 0; i < S.units.length && out.length < 40; i++) {
+    const u = S.units[i];
+    const hay = (u.univ + ' ' + (u.univS || '') + ' ' + u.major + ' ' + (u.majorS || '')).replace(/\s/g, '');
+    if (terms.every((t) => hay.includes(t))) out.push(i);
+  }
+  $('cmpList').innerHTML = out.length ? out.map((i) => { const u = S.units[i]; return `<button data-i="${i}"><span class="g">${esc(u.gun)}</span>${esc(u.univ)} ${esc(u.major)}<small>${esc(u.sido)}</small></button>`; }).join('') : '<div class="calc-state" style="padding:10px">찾는 모집단위가 없습니다.</div>';
+}
+
+function wireCmp() {
+  let t = 0;
+  $('cmpFind').addEventListener('input', () => { clearTimeout(t); t = setTimeout(renderCmpList, 120); });
+  $('cmpList').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-i]');
+    if (!b) return;
+    const i = Number(b.dataset.i);
+    if (!S.cmp.includes(i)) toggleCmp(i);
+    $('cmpFind').value = '';
+    renderCmpList();
+  });
+  $('cmpTable').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-cact]');
+    if (!b) return;
+    const i = Number(b.dataset.i);
+    if (b.dataset.cact === 'del') toggleCmp(i);
+    else if (b.dataset.cact === 'open') openDrawer(i);
+    else if (b.dataset.cact === 'save') { if (itemOf(curKey(), i)) unsaveUnit(i); else saveUnit(i, 'cand'); }
+  });
+  $('cmpClear').addEventListener('click', () => { S.cmp = []; updateTabCounts(); renderCmp(); });
+}
+
+// ------------------------------------------------------------------ 상담지 인쇄
+const AREA = [['kor', '국어'], ['math', '수학'], ['eng', '영어'], ['his', '한국사'], ['t1', '탐구1'], ['t2', '탐구2'], ['fl', '제2외국어']];
+
+function scoreRowsCurrent() {
+  const d = S.res ? new Map(S.res.derived.map((x) => [x.key, x])) : new Map();
+  return AREA.map(([id, label]) => {
+    const x = S.g[id];
+    if (!x || !x.key || !isNum(x.val)) return null;
+    const info = d.get(x.key);
+    const grade = GROUPS.find((g) => g.id === id).kind === 'grade';
+    const sub = S.meta.subjects.find((s) => s.key === x.key);
+    return { label, sel: sub ? sub.name : x.key, std: grade ? '' : x.val, pct: !grade && info && isNum(info.pct) ? Math.round(info.pct) : '', grade: info && isNum(info.grade) ? Math.round(info.grade) : (grade ? x.val : '') };
+  }).filter(Boolean);
+}
+function scoreRowsFile(st) {
+  return AREA.map(([id, label]) => {
+    const p = st[id];
+    if (!p) return null;
+    const grade = id === 'eng' || id === 'his' || id === 'fl';
+    if (grade ? !isNum(p.grade) : !isNum(p.std)) return null;
+    return { label, sel: p.sel || (id === 'eng' ? '영어' : id === 'his' ? '한국사' : ''), std: grade ? '' : p.std, pct: isNum(p.pct) ? p.pct : '', grade: isNum(p.grade) ? p.grade : '' };
+  }).filter(Boolean);
+}
+
+// items: [{ i, it, vt(판정 글자), tot(수능+내신), pct(내 누백) }]
+function sheetHtml({ who, rank, scores, rec, items }) {
+  const b = S.basis;
+  const np = S.lines[b].np;
+  const today = new Date().toLocaleDateString('ko-KR');
+  const order = (x) => (x.it.status === 'apply' ? 0 : 1);
+  const groups = [['가', '가군'], ['나', '나군'], ['다', '다군'], ['etc', '그 밖']];
+  let planRows = '';
+  for (const [g, label] of groups) {
+    const list = items.filter((x) => (g === 'etc' ? !isGND(x.it.gun) : x.it.gun === g)).sort((p, q) => order(p) - order(q));
+    if (!list.length) {
+      if (g !== 'etc') planRows += `<tr class="empty-row"><td class="c">${label}</td><td colspan="8"></td></tr>`;
+      continue;
+    }
+    list.forEach((x, k) => {
+      const u = S.units[x.i];
+      const c = catOf(x.vt || '');
+      const gp = gapOf(b, x.i, x.tot);
+      planRows += `<tr>${k === 0 ? `<td class="c" rowspan="${list.length}">${label}</td>` : ''}
+        <td class="c">${x.it.status === 'apply' ? '<b>지원</b>' : '후보'}</td>
+        <td><b>${esc(u.univ)}</b><br>${esc(u.major)}</td>
+        <td class="c">${CATS[c].label}${c === 4 ? `<br><small>${esc(outReason(x.vt || ''))}</small>` : ''}</td>
+        <td class="n">${f2(x.tot)}</td>
+        <td class="n">${f2(cutAt(b, x.i, 0))}<br>${f2(cutAt(b, x.i, 1))}<br>${f2(cutAt(b, x.i, 2))}</td>
+        <td class="n">${gp.txt}</td>
+        <td class="n">${f2(x.pct)} / ${f2(cutAt(b, x.i, 4))}<br><small>입결 ${f2(S.lines[b].past[x.i * np * 2])}</small></td>
+        <td class="memo">${esc(x.it.memo || '')}</td></tr>`;
+    });
+  }
+  const nsList = rec ? Object.entries(rec.nsn).filter(([, v]) => isNum(v)).map(([row, v]) => { const sl = S.slots.find((y) => y.row === Number(row)); return sl ? `${esc(sl.univs.map(shortUniv).join('·'))} ${v}` : ''; }).filter(Boolean) : [];
+  return `<section class="sheet">
+    <header><h1>정시 지원 상담지</h1><div class="sh-who"><b>${esc(who)}</b>${rank !== null && rank !== undefined && rank !== '' ? ` · 전체석차 ${esc(rank)}` : ''}</div></header>
+    <h2>수능 성적</h2>
+    <table class="sh-t"><thead><tr><th>영역</th><th>과목</th><th>표준점수</th><th>백분위</th><th>등급</th></tr></thead>
+      <tbody>${scores.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(r.sel)}</td><td class="n">${esc(r.std)}</td><td class="n">${esc(r.pct)}</td><td class="n">${esc(r.grade)}</td></tr>`).join('') || '<tr><td colspan="5">점수 없음</td></tr>'}</tbody></table>
+    ${nsList.length ? `<p class="sh-ns">입력한 내신: ${nsList.join(' · ')}</p>` : ''}
+    <h2>지원 계획 <small>점수는 대학별 환산점수(수능+내신) · 누백은 ${esc(S.meta.bases[b].label)} 응시자 기준, 작을수록 상위</small></h2>
+    <table class="sh-t plan"><thead><tr><th>군</th><th>구분</th><th>대학 · 모집단위</th><th>판정</th><th>내 점수</th><th>적정<br>예상<br>소신</th><th>점수 차</th><th>내 누백 / 예상 누백</th><th>메모</th></tr></thead><tbody>${planRows}</tbody></table>
+    <h2>상담 내용</h2>
+    <div class="sh-box"></div>
+    <div class="sh-sign"><span>학생 ______________</span><span>보호자 ______________</span><span>담임 ______________</span></div>
+    <footer>${esc(S.meta.title || '')} 계산 · ${today} · 분석기 예측이며 합격을 보장하지 않습니다. 지원 전 모집 요강을 확인하세요.</footer>
+  </section>`;
+}
+
+function doPrint(html) {
+  $('printArea').innerHTML = html;
+  document.body.classList.add('print-sheets');
+  const done = () => { document.body.classList.remove('print-sheets'); $('printArea').innerHTML = ''; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
+
+function printCurrent() {
+  if (!S.res) return;
+  const rec = S.plans.get(curKey());
+  const { out } = planUnits(rec);
+  const b = S.basis;
+  const items = out.map(({ it, i }) => ({ it, i, vt: S.res.verdictNames[S.res.bases[0].verdict[i]], tot: myScore(b, i, 2), pct: myScore(b, i, 3) }));
+  const st = S.manual || S.cur < 0 ? null : S.students[S.cur];
+  doPrint(sheetHtml({ who: st ? `${st.ban}반 ${st.num}번 ${st.name}` : '직접 넣은 점수', rank: st ? st.rank : '', scores: scoreRowsCurrent(), rec, items }));
+}
+
+async function classSheets(ban, only) {
+  const list = S.students.filter((s) => s.ban === ban).filter((s) => !only || (S.plans.get(stuKey(s)) || { items: [] }).items.length);
+  if (!list.length) return null;
+  const per = list.map((s) => { const rec = S.plans.get(stuKey(s)) || null; return { s, rec, out: planUnits(rec).out }; });
+  const units = [...new Set(per.flatMap((p) => p.out.map((x) => x.i)))];
+  let rows = per.map(() => []);
+  if (units.length) {
+    const r = await ask('batch', { students: per.map((p) => ({ scores: scoresOf(p.s), naesin: p.rec ? { ...p.rec.nsn } : {} })), units }, [], (p) => { $('plState').textContent = `${p.done} / ${p.total}명 계산`; });
+    rows = r.rows;
+  }
+  const b = S.basis;
+  const pos = new Map(units.map((i, k) => [i, k]));
+  return per.map((p, k) => sheetHtml({
+    who: `${p.s.ban}반 ${p.s.num}번 ${p.s.name}`, rank: p.s.rank, scores: scoreRowsFile(p.s), rec: p.rec,
+    items: p.out.map(({ it, i }) => { const x = rows[k][pos.get(i)]; return { it, i, vt: x[0], tot: x[1], pct: x[2 + b] }; }),
+  })).join('');
+}
+
+async function printClass() {
+  if (S.manual || S.cur < 0) return;
+  const ban = S.students[S.cur].ban;
+  $('plState').textContent = '상담지 만드는 중…';
+  $('plClass').disabled = true;
+  try {
+    const html = await classSheets(ban, $('plOnly').checked);
+    if (!html) { $('plState').textContent = ''; toast('계획을 담은 학생이 없습니다.'); return; }
+    $('plState').textContent = `${ban}반 상담지 준비됨`;
+    doPrint(html);
+  } catch (e) {
+    $('plState').textContent = '';
+    toast('상담지를 만들지 못했습니다: ' + e.message);
+  } finally {
+    $('plClass').disabled = false;
+  }
+}
+
+// ------------------------------------------------------------------ 계획 파일로 저장·불러오기
+function saveBlob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function exportPlans() {
+  const plans = [...S.plans.values()];
+  if (!plans.length) { toast('저장할 계획이 없습니다.'); return; }
+  const data = { app: 'jeongsi-finder', kind: 'plans', version: 1, saved: new Date().toISOString(), analyzer: S.meta ? S.meta.title : '', plans };
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  saveBlob(`정시_지원계획_${stamp}.json`, new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+  toast('학생 이름과 내신이 든 파일입니다. 학교 컴퓨터에만 보관하세요.');
+}
+async function importPlans(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data || data.app !== 'jeongsi-finder' || !Array.isArray(data.plans)) throw new Error('이 앱에서 저장한 계획 파일이 아닙니다.');
+    let n = 0, merged = 0;
+    for (const p of data.plans) {
+      if (!p || typeof p.key !== 'string' || !Array.isArray(p.items)) continue;
+      const rec = { key: p.key, ban: p.ban ?? null, num: p.num ?? null, name: String(p.name ?? ''), nsn: {}, items: [], updated: 0 };
+      for (const [r, v] of Object.entries(p.nsn || {})) if (isNum(v)) rec.nsn[r] = v;
+      for (const it of p.items) {
+        if (!it || typeof it.uk !== 'string') continue;
+        rec.items.push({ uk: it.uk, univ: String(it.univ ?? ''), major: String(it.major ?? ''), gun: String(it.gun ?? ''), status: it.status === 'apply' ? 'apply' : 'cand', memo: String(it.memo ?? '').slice(0, 2000), at: Number(it.at) || Date.now() });
+      }
+      const old = S.plans.get(rec.key);
+      if (old) {
+        merged++;
+        for (const it of rec.items) if (!old.items.some((x) => x.uk === it.uk)) old.items.push(it);
+        Object.assign(old.nsn, rec.nsn);
+        persist(old);
+      } else persist(rec);
+      n++;
+    }
+    toast(`학생 ${n}명의 계획을 불러왔습니다${merged ? ` (이미 있던 ${merged}명은 합침)` : ''}.`);
+    refreshMarks();
+    if (S.res) recompute();
+  } catch (e) {
+    toast('계획 파일을 읽지 못했습니다: ' + e.message);
+  }
+}
+
+function downloadTemplate() {
+  saveBlob('학생_수능성적_양식.xlsx', new Blob([studentTemplate()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+}
+
 
 // ------------------------------------------------------------------ CSV
 function csvCell(v) {
@@ -841,7 +1503,7 @@ function exportCsv() {
   const b = S.basis;
   const np = S.lines[b].np;
   const head = ['판정', '모집군', '대학교', '모집단위', '시도', '시군', '모집인원', '수능점수', '내신점수', '수능+내신', '내 누백', '전국등수',
-    '적정점수', '예상점수', '소신점수', '적정누백', '예상누백', '소신누백', '여유(예상누백-내누백)',
+    '적정점수', '예상점수', '소신점수', '점수 차', '적정누백', '예상누백', '소신누백', '여유(예상누백-내누백)',
     ...S.lines[b].pastLabel.map((l) => `입결 ${l} 합격권`), ...S.lines[b].pastLabel.map((l) => `입결 ${l} 상위70%`),
     '대학구분', '학과특성', '선발유형', '수탐선택', '수능요소', '수능조합'];
   const rows = [head];
@@ -849,7 +1511,7 @@ function exportCsv() {
     const u = S.units[i];
     rows.push([S.res.verdictNames[S.res.bases[0].verdict[i]], u.gun, u.univ, u.major, u.sido, u.sigun, u.cap,
       r2(myScore(b, i, 0)), r2(myScore(b, i, 1)), r2(myScore(b, i, 2)), r2(myScore(b, i, 3)), S.res.bases[b].rank[i],
-      r2(cutAt(b, i, 0)), r2(cutAt(b, i, 1)), r2(cutAt(b, i, 2)), r2(cutAt(b, i, 3)), r2(cutAt(b, i, 4)), r2(cutAt(b, i, 5)), r2(marginPct(i)),
+      r2(cutAt(b, i, 0)), r2(cutAt(b, i, 1)), r2(cutAt(b, i, 2)), gapOf(b, i).txt.replace('−', '-'), r2(cutAt(b, i, 3)), r2(cutAt(b, i, 4)), r2(cutAt(b, i, 5)), r2(marginPct(i)),
       ...Array.from({ length: np * 2 }, (_, k) => r2(S.lines[b].past[i * np * 2 + k])),
       u.kind, u.trait, u.sel, u.sutam, u.elem, u.combo]);
   }
@@ -889,7 +1551,7 @@ async function runBatch() {
   const list = S.students.map((s, i) => [s, i]).filter(([s]) => !ban || String(s.ban) === ban);
   if (!list.length || !S.unitPick.length) return;
   const units = [...S.unitPick];
-  const students = list.map(([s]) => ({ scores: scoresOf(s) }));
+  const students = list.map(([s]) => ({ scores: scoresOf(s), naesin: naesinOf(stuKey(s)) }));
   $('uRun').disabled = true;
   $('uProg').hidden = false;
   const bar = $('uProg').querySelector('i');
@@ -992,12 +1654,19 @@ function wireUnitTab() {
 }
 
 // ------------------------------------------------------------------ 연결
+const TABS = { student: ['tabStudent', 'viewStudent'], plan: ['tabPlan', 'viewPlan'], cmp: ['tabCmp', 'viewCmp'], unit: ['tabUnit', 'viewUnit'] };
 function selectTab(which) {
-  const st = which === 'student';
-  $('tabStudent').setAttribute('aria-selected', String(st));
-  $('tabUnit').setAttribute('aria-selected', String(!st));
-  $('viewStudent').hidden = !st;
-  $('viewUnit').hidden = st;
+  for (const [k, [tab, view]] of Object.entries(TABS)) {
+    $(tab).setAttribute('aria-selected', String(k === which));
+    $(view).hidden = k !== which;
+  }
+  // 지원 계획·비교 화면에서도 왼쪽(학생·점수·내신)은 그대로 쓴다
+  const side = $('studentSide');
+  const host = which === 'plan' ? $('planSideHost') : which === 'cmp' ? $('cmpSideHost') : $('studentSideHost');
+  if (which !== 'unit' && side.parentElement !== host) host.appendChild(side);
+  if (which === 'plan') renderPlan();
+  if (which === 'cmp') renderCmp();
+  window.scrollTo({ top: 0 });
 }
 
 function findStudent(q) {
@@ -1015,6 +1684,13 @@ function init() {
   wireFilters();
   wireTable();
   wireUnitTab();
+  wirePlan();
+  wireCmp();
+  $('nsBox').addEventListener('input', onNaesinInput);
+  $('levelSel').addEventListener('change', (e) => { S.level = e.target.value; S.shown = 100; renderResults(); });
+  $('foldNote').addEventListener('click', (e) => { const b = e.target.closest('[data-level]'); if (!b) return; S.level = b.dataset.level; S.shown = 100; renderResults(); });
+  $('btnTemplate').addEventListener('click', downloadTemplate);
+  $('dlgBg').addEventListener('click', () => { $('dlg').hidden = true; $('dlgBg').hidden = true; });
   $('btnStart').addEventListener('click', () => startWork(false));
   $('btnManual').addEventListener('click', () => { S.g = {}; startWork(true); });
   $('btnFiles').addEventListener('click', () => { $('workspace').hidden = true; $('setup').hidden = false; $('btnStart').textContent = '돌아가기'; window.scrollTo(0, 0); });
@@ -1040,12 +1716,37 @@ function init() {
   $('btnReset').addEventListener('click', () => { if (S.cur >= 0) selectStudent(S.cur); });
   $('btnCsv').addEventListener('click', exportCsv);
   $('tabStudent').addEventListener('click', () => selectTab('student'));
+  $('tabPlan').addEventListener('click', () => selectTab('plan'));
+  $('tabCmp').addEventListener('click', () => selectTab('cmp'));
   $('tabUnit').addEventListener('click', () => selectTab('unit'));
   $('drawerBg').addEventListener('click', closeDrawer);
-  $('drawer').addEventListener('click', (e) => { if (e.target.id === 'dClose') closeDrawer(); });
+  $('drawer').addEventListener('click', (e) => {
+    if (e.target.id === 'dClose') { closeDrawer(); return; }
+    const b = e.target.closest('button[data-act]');
+    if (!b || S.drawerI < 0) return;
+    const i = S.drawerI;
+    const it = itemOf(curKey(), i);
+    if (b.dataset.act === 'save') { if (it) unsaveUnit(i); else saveUnit(i, 'cand'); }
+    else if (b.dataset.act === 'apply') saveUnit(i, it && it.status === 'apply' ? 'cand' : 'apply');
+    else if (b.dataset.act === 'cmp') toggleCmp(i);
+  });
+  let dm = 0;
+  $('drawer').addEventListener('input', (e) => {
+    if (e.target.matches('textarea[data-act="memo"]') && S.drawerI >= 0) {
+      const rec = S.plans.get(curKey());
+      const it = itemOf(curKey(), S.drawerI);
+      if (!it) return;
+      it.memo = e.target.value;
+      clearTimeout(dm);
+      dm = setTimeout(() => { persist(rec); if (!$('viewPlan').hidden) renderPlan(); }, 400);
+    } else if (e.target.matches('input[data-ns]')) {
+      onNaesinInput(e);
+    }
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !$('drawer').hidden) closeDrawer();
-    if (e.target.matches('input, select, textarea') || $('workspace').hidden || $('viewStudent').hidden) return;
+    if (e.key === 'Escape' && !$('dlg').hidden) { $('dlg').hidden = true; $('dlgBg').hidden = true; }
+    if (e.target.matches('input, select, textarea') || $('workspace').hidden || !$('viewUnit').hidden) return;
     if (e.altKey && e.key === 'ArrowDown') { e.preventDefault(); $('nextStu').click(); }
     if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); $('prevStu').click(); }
   });
@@ -1055,6 +1756,10 @@ function init() {
     setStatus('stAnalyzer', 'err', '이 브라우저는 엑셀 압축 풀기를 지원하지 않습니다. 최신 크롬·엣지·웨일·사파리를 써 주세요.');
     return;
   }
+  allPlans().then((list) => {
+    for (const r of list) if (r && r.key) { r.nsn = r.nsn || {}; r.items = r.items || []; S.plans.set(r.key, r); }
+    if (S.res) { recompute(); updateTabCounts(); }
+  });
   restoreRemembered();
 }
 

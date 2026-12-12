@@ -27,6 +27,7 @@ export class Analyzer {
     this.su = wb.sheet('수능입력');
     this.title = txt(wb.cell(this.su, 0, 0));
     this.findSubjects();
+    this.findNaesin();
     this.findColumns();
     this.readUnits();
   }
@@ -56,6 +57,68 @@ export class Analyzer {
     this.inputs = this.subjects.filter((s) => !s.formula);
     this.keys = new Set(this.inputs.map((s) => s.key));
     if (!this.keys.has('영어') || !this.keys.has('국어(화작)')) throw new Error('수능 입력 과목을 알아보지 못했습니다.');
+  }
+
+  // 내신입력: 노란 칸(직접입력)에 넣은 값이 어느 환산식의 내신점수를 바꾸는지 찾는다.
+  // 분석결과 시트를 계산하기 전에 입력 칸으로 표시해야 다시 계산된다(엔진이 첫 계산 때 의존 관계를 적어 둔다).
+  findNaesin() {
+    const { wb } = this;
+    this.ns = null;
+    const sh = wb.sheet('내신입력');
+    if (!sh) return;
+    let h = -1;
+    for (let r = 0; r < 20 && h < 0; r++) for (let c = 0; c < 6; c++) if (txt(wb.cell(sh, r, c)).replace(/\s/g, '') === '환산식') { h = r; break; }
+    if (h < 0) return;
+    const names = [];
+    for (let c = 0; c < 12; c++) names.push(txt(wb.cell(sh, h, c)).replace(/\s/g, ''));
+    const cConv = names.indexOf('환산식');
+    const cIn = names.indexOf('직접입력');
+    const cOut = names.indexOf('내신점수');
+    const cDef = names.findIndex((x) => /^비교내신/.test(x));
+    const cMax = names.findIndex((x) => /만점/.test(x));
+    if (cConv < 0 || cIn < 0 || cOut < 0) return;
+    const rows = [];
+    for (let r = h + 1; r < Math.min(sh.nr, h + 300); r++) {
+      if (!txt(wb.cell(sh, r, cConv))) break;
+      rows.push(r);
+      if (!wb.isFormula(sh, r, cIn)) wb.markInput(sh, r, cIn);
+    }
+    const inputs = rows.filter((r) => !wb.isFormula(sh, r, cIn));
+    const out = () => rows.map((r) => wb.cell(sh, r, cOut));
+    wb.nextGeneration();
+    const base = out();
+    const slots = [];
+    for (const r of inputs) {
+      for (const q of inputs) wb.setInput(sh, q, cIn, null);
+      wb.setInput(sh, r, cIn, 7.123456);
+      wb.nextGeneration();
+      const now = out();
+      const convs = rows.filter((q, k) => now[k] !== base[k]).map((q) => txt(wb.cell(sh, q, cConv)));
+      if (!convs.length) continue;
+      const mx = cMax >= 0 ? wb.cell(sh, r, cMax) : null;
+      slots.push({ row: r, name: txt(wb.cell(sh, r, cConv)), convs, max: typeof mx === 'number' ? mx : null, hint: typeof mx === 'string' ? mx.trim() : '' });
+    }
+    for (const q of inputs) wb.setInput(sh, q, cIn, null);
+    wb.nextGeneration();
+    this.ns = { sh, cIn, cOut, cDef, slots };
+  }
+
+  setNaesin(naesin) {
+    if (!this.ns) return;
+    const { wb } = this;
+    for (const s of this.ns.slots) {
+      const v = naesin ? naesin[s.row] : null;
+      wb.setInput(this.ns.sh, s.row, this.ns.cIn, typeof v === 'number' && Number.isFinite(v) ? v : null);
+    }
+  }
+
+  // 지금 학생으로 본 내신 칸: 기본값(비교내신)과 실제로 쓰인 내신점수
+  naesinValues() {
+    if (!this.ns) return [];
+    const { wb } = this;
+    const { sh, cDef, cOut } = this.ns;
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    return this.ns.slots.map((s) => ({ row: s.row, def: cDef >= 0 ? num(wb.cell(sh, s.row, cDef)) : null, val: num(wb.cell(sh, s.row, cOut)) }));
   }
 
   findColumns() {
@@ -160,12 +223,13 @@ export class Analyzer {
   }
 
   // 학생 점수 넣고 계산. scores: { 과목키: 숫자 } (없는 과목은 빈칸)
-  compute(scores) {
+  compute(scores, naesin) {
     const { wb, su } = this;
     for (const s of this.inputs) {
       const v = scores[s.key];
       wb.setInput(su, s.row, 2, typeof v === 'number' && Number.isFinite(v) ? v : null);
     }
+    this.setNaesin(naesin);
     wb.nextGeneration();
     const derived = this.subjects.map((s) => ({
       key: s.key,
@@ -200,16 +264,18 @@ export class Analyzer {
       }
       return { verdict, score, rank };
     });
-    return { derived, verdictNames, bases: out };
+    return { derived, verdictNames, bases: out, naesin: this.naesinValues() };
   }
 
   // 고른 모집단위만 계산 (여러 학생을 빠르게 훑을 때). 결과: 단위마다 [판정 글자, 수능+내신, 기준별 누백 3개]
-  computeSome(scores, idxs) {
+  // naesin: { 내신입력 행 번호: 직접 넣은 내신 } (없으면 분석기 기본값)
+  computeSome(scores, idxs, naesin) {
     const { wb, su } = this;
     for (const s of this.inputs) {
       const v = scores[s.key];
       wb.setInput(su, s.row, 2, typeof v === 'number' && Number.isFinite(v) ? v : null);
     }
+    this.setNaesin(naesin);
     wb.nextGeneration();
     const num = (v) => (typeof v === 'number' ? v : null);
     return idxs.map((i) => {
