@@ -223,6 +223,20 @@
                 <button class="btn small" id="plClass">반 전체 상담지 인쇄</button>
               </div>
             </div>
+            <div id="plRoster" class="roster" hidden>
+              <div class="row-btns">
+                <b>학생 바로 가기</b>
+                <select class="inp roster-scope" id="plScope" aria-label="보여 줄 학생"><option value="ban">이 반 학생 모두</option><option value="all">계획을 담은 전체 학생</option></select>
+                <span class="calc-state" id="plRosterInfo"></span>
+              </div>
+              <div class="chips" id="plRosterList"></div>
+            </div>
+            <div class="row-btns">
+              <b>엑셀로 내려받기</b>
+              <button class="btn small" id="plXlsOne" title="지금 보고 있는 학생의 지원 계획">이 학생</button>
+              <button class="btn small" id="plXlsClass" title="이 반 학생들의 지원 계획 (학생별 요약 시트 포함)">반 전체</button>
+              <button class="btn small" id="plXlsAll" title="모든 반 학생들의 지원 계획 (학생별 요약 시트 포함)">전체 학생</button>
+            </div>
             <div class="row-btns">
               <label class="check"><input type="checkbox" id="plOnly" checked> 반 전체 인쇄는 계획을 담은 학생만</label>
               <span class="calc-state" id="plState"></span>

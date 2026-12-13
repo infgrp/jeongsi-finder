@@ -3,7 +3,7 @@
 import { readStudents } from './students.js';
 import { subjectKey } from './subjects.js';
 import { saveFile, loadFile, removeFile, savePlan, removePlan, allPlans } from './store.js';
-import { studentTemplate } from './xlsxwrite.js';
+import { studentTemplate, makeXlsx } from './xlsxwrite.js';
 
 const $ = (id) => document.getElementById(id);
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -1156,6 +1156,24 @@ function planUnits(rec) {
   return { out, lost };
 }
 
+// 지원 계획 화면의 학생 바로 가기: 이 반 학생 모두(계획을 담은 학생은 진하게, 담은 수 표시) 또는 계획을 담은 전체 학생
+function renderPlanRoster(st) {
+  const box = $('plRoster');
+  box.hidden = !st;
+  if (!st) return;
+  const all = $('plScope').value === 'all';
+  const count = (x) => (S.plans.get(stuKey(x)) || { items: [] }).items.length;
+  const list = S.students.map((x, i) => ({ x, i, n: count(x) })).filter((o) => (all ? o.n > 0 : o.x.ban === st.ban));
+  const withPlan = list.filter((o) => o.n > 0).length;
+  $('plRosterInfo').textContent = all ? `계획을 담은 학생 ${withPlan}명` : `${st.ban}반 ${list.length}명 · 계획을 담은 학생 ${withPlan}명`;
+  $('plRosterList').innerHTML = list.length ? list.map(({ x, i, n }) => {
+    const rec = S.plans.get(stuKey(x));
+    const ap = rec ? rec.items.filter((it) => it.status === 'apply').map((it) => `${gunLabel(it.gun)} ${it.univ} ${it.major}`) : [];
+    const tip = n ? `담은 모집단위 ${n}개${ap.length ? ' · 지원: ' + ap.join(', ') : ''}` : '아직 담은 모집단위가 없음';
+    return `<button class="chip stu${n ? ' has' : ' none'}" data-stu="${i}" aria-pressed="${i === S.cur}" title="${esc(tip)}">${all ? `${x.ban}-${x.num}` : x.num} ${esc(x.name || '')}${n ? `<span class="n">${n}</span>` : ''}</button>`;
+  }).join('') : '<span class="calc-state">아직 계획을 담은 학생이 없습니다.</span>';
+}
+
 function renderPlan() {
   if (!S.meta) return;
   if ($('plCols').contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return;
@@ -1166,6 +1184,9 @@ function renderPlan() {
   $('plNav').hidden = !st;
   $('plClass').disabled = !st;
   $('plClass').textContent = st ? `${st.ban}반 전체 상담지 인쇄` : '반 전체 상담지 인쇄';
+  renderPlanRoster(st);
+  for (const id of ['plXlsClass', 'plXlsAll']) $(id).disabled = !st;
+  $('plXlsClass').textContent = st ? `${st.ban}반 전체` : '반 전체';
   const { out, lost } = planUnits(rec);
   const b = S.basis;
   const cols = [['가', '가군'], ['나', '나군'], ['다', '다군'], ['etc', '그 밖 (군외·전문대 등)']];
@@ -1232,6 +1253,11 @@ function wirePlan() {
     persist(rec);
     renderPlan();
   });
+  $('plRosterList').addEventListener('click', (e) => { const b = e.target.closest('[data-stu]'); if (b) selectStudent(Number(b.dataset.stu)); });
+  $('plScope').addEventListener('change', () => renderPlan());
+  $('plXlsOne').addEventListener('click', () => exportPlanXlsx('one'));
+  $('plXlsClass').addEventListener('click', () => exportPlanXlsx('class'));
+  $('plXlsAll').addEventListener('click', () => exportPlanXlsx('all'));
   $('plPrev').addEventListener('click', () => $('prevStu').click());
   $('plNext').addEventListener('click', () => $('nextStu').click());
   $('plPrint').addEventListener('click', printCurrent);
@@ -1425,22 +1451,93 @@ function printCurrent() {
   doPrint(sheetHtml({ who: st ? `${st.ban}반 ${st.num}번 ${st.name}` : '직접 넣은 점수', rank: st ? st.rank : '', scores: scoreRowsCurrent(), rec, items }));
 }
 
-async function classSheets(ban, only) {
-  const list = S.students.filter((s) => s.ban === ban).filter((s) => !only || (S.plans.get(stuKey(s)) || { items: [] }).items.length);
-  if (!list.length) return null;
+// 여러 학생의 계획을 학생 파일 점수와 학생별 내신으로 다시 계산해 모은다. ban 이 null 이면 전체 학생.
+// 돌려주는 값: [{ s(학생), rec(계획), items: [{ it, i, vt(판정 글자), tot(수능+내신), pct(내 누백) }] }]
+async function planData(ban, only) {
+  const list = S.students.filter((s) => ban === null || s.ban === ban).filter((s) => !only || (S.plans.get(stuKey(s)) || { items: [] }).items.length);
   const per = list.map((s) => { const rec = S.plans.get(stuKey(s)) || null; return { s, rec, out: planUnits(rec).out }; });
   const units = [...new Set(per.flatMap((p) => p.out.map((x) => x.i)))];
   let rows = per.map(() => []);
   if (units.length) {
-    const r = await ask('batch', { students: per.map((p) => ({ scores: scoresOf(p.s), naesin: p.rec ? { ...p.rec.nsn } : {} })), units }, [], (p) => { $('plState').textContent = `${p.done} / ${p.total}명 계산`; });
-    rows = r.rows;
+    const calc = per.filter((p) => p.out.length);          // 계획이 없는 학생은 계산하지 않는다
+    const r = await ask('batch', { students: calc.map((p) => ({ scores: scoresOf(p.s), naesin: p.rec ? { ...p.rec.nsn } : {} })), units }, [], (p) => { $('plState').textContent = `${p.done} / ${p.total}명 계산`; });
+    const at = new Map(calc.map((p, k) => [p, k]));
+    rows = per.map((p) => (at.has(p) ? r.rows[at.get(p)] : []));
   }
   const b = S.basis;
   const pos = new Map(units.map((i, k) => [i, k]));
-  return per.map((p, k) => sheetHtml({
-    who: `${p.s.ban}반 ${p.s.num}번 ${p.s.name}`, rank: p.s.rank, scores: scoreRowsFile(p.s), rec: p.rec,
-    items: p.out.map(({ it, i }) => { const x = rows[k][pos.get(i)]; return { it, i, vt: x[0], tot: x[1], pct: x[2 + b] }; }),
-  })).join('');
+  return per.map((p, k) => ({ s: p.s, rec: p.rec, items: p.out.map(({ it, i }) => { const x = rows[k][pos.get(i)]; return { it, i, vt: x[0], tot: x[1], pct: x[2 + b] }; }) }));
+}
+
+async function classSheets(ban, only) {
+  const data = await planData(ban, only);
+  if (!data.length) return null;
+  return data.map((p) => sheetHtml({ who: `${p.s.ban}반 ${p.s.num}번 ${p.s.name}`, rank: p.s.rank, scores: scoreRowsFile(p.s), rec: p.rec, items: p.items })).join('');
+}
+
+// ------------------------------------------------------------------ 지원 계획을 엑셀로
+const gunRank = (g) => { const k = ['가', '나', '다'].indexOf(String(g)); return k < 0 ? 3 : k; };
+const sortPlanItems = (items) => [...items].sort((p, q) => gunRank(p.it.gun) - gunRank(q.it.gun) || (p.it.status === 'apply' ? 0 : 1) - (q.it.status === 'apply' ? 0 : 1) || cmpNum(cutAt(S.basis, p.i, 4), cutAt(S.basis, q.i, 4)));
+
+// people: [{ ban, num, name, rank, items }] → 시트 둘: 계획 한 줄씩(거르기·정렬용), 학생별 한 줄 요약
+function planWorkbook(people) {
+  const b = S.basis;
+  const detail = [['반', '번호', '이름', '군', '구분', '대학', '모집단위', '판정', '내 점수', '적정', '예상', '소신', '점수 차', '내 누백', '예상 누백', '상담 메모']];
+  const brief = [['반', '번호', '이름', '전체석차', '가군 지원', '나군 지원', '다군 지원', '그 밖 지원', '후보 수', '담은 수']];
+  for (const p of people) {
+    const items = sortPlanItems(p.items);
+    for (const x of items) {
+      const u = S.units[x.i];
+      const c = catOf(x.vt || '');
+      detail.push([p.ban, p.num, p.name, gunLabel(u.gun), x.it.status === 'apply' ? '지원' : '후보', u.univ, u.major,
+        CATS[c].label + (c === 4 ? ` (${outReason(x.vt || '')})` : ''), r2(x.tot), r2(cutAt(b, x.i, 0)), r2(cutAt(b, x.i, 1)), r2(cutAt(b, x.i, 2)),
+        gapOf(b, x.i, x.tot).txt, r2(x.pct), r2(cutAt(b, x.i, 4)), x.it.memo || '']);
+    }
+    const pick = (test) => items.filter((x) => x.it.status === 'apply' && test(x.it.gun)).map((x) => `${S.units[x.i].univ} ${S.units[x.i].major}`).join(' / ');
+    brief.push([p.ban, p.num, p.name, p.rank ?? '', pick((g) => g === '가'), pick((g) => g === '나'), pick((g) => g === '다'), pick((g) => !isGND(g)),
+      items.filter((x) => x.it.status !== 'apply').length, items.length]);
+  }
+  const note = [
+    [`${S.meta.title || ''} 계산 · ${new Date().toLocaleDateString('ko-KR')}`],
+    [`점수는 대학별 환산점수(수능+내신), 누백은 ${S.meta.bases[b].label} 응시자 기준(작을수록 상위)입니다.`],
+    ['분석기 예측이며 합격을 보장하지 않습니다. 지원 전 모집 요강을 확인하세요.'],
+    ['학생 개인정보가 든 파일입니다. 학교 컴퓨터에만 보관하고 밖으로 보내지 마세요.'],
+  ];
+  return makeXlsx([
+    { name: '지원 계획', rows: detail, widths: [5, 5, 9, 6, 6, 18, 28, 12, 9, 9, 9, 9, 16, 9, 9, 40], headRows: 1 },
+    { name: '학생별 요약', rows: brief, widths: [5, 5, 9, 9, 34, 34, 34, 30, 8, 8], headRows: 1 },
+    { name: '안내', rows: note, widths: [100] },
+  ]);
+}
+
+async function exportPlanXlsx(scope) {
+  if (!S.res) return;
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const st = S.manual || S.cur < 0 ? null : S.students[S.cur];
+  let people, name;
+  try {
+    if (scope === 'one') {
+      const b = S.basis;
+      const items = planUnits(S.plans.get(curKey())).out.map(({ it, i }) => ({ it, i, vt: S.res.verdictNames[S.res.bases[0].verdict[i]], tot: myScore(b, i, 2), pct: myScore(b, i, 3) }));
+      if (!items.length) { toast('이 학생은 아직 담은 모집단위가 없습니다.'); return; }
+      people = [st ? { ban: st.ban, num: st.num, name: st.name, rank: st.rank, items } : { ban: '', num: '', name: '직접 넣은 점수', rank: '', items }];
+      name = st ? `지원계획_${st.ban}반${st.num}번_${st.name || ''}_${stamp}.xlsx` : `지원계획_직접입력_${stamp}.xlsx`;
+    } else {
+      if (!st) return;
+      $('plState').textContent = '엑셀 파일 만드는 중…';
+      const data = await planData(scope === 'class' ? st.ban : null, false);
+      $('plState').textContent = '';
+      if (!data.some((p) => p.items.length)) { toast('계획을 담은 학생이 없습니다.'); return; }
+      people = data.map((p) => ({ ban: p.s.ban, num: p.s.num, name: p.s.name, rank: p.s.rank, items: p.items }));
+      name = `지원계획_${scope === 'class' ? st.ban + '반' : '전체학생'}_${stamp}.xlsx`;
+    }
+    saveBlob(name, new Blob([planWorkbook(people)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    toast('학생 이름이 든 파일입니다. 학교 컴퓨터에만 보관하세요.');
+  } catch (e) {
+    $('plState').textContent = '';
+    toast('엑셀 파일을 만들지 못했습니다: ' + e.message);
+  }
 }
 
 async function printClass() {

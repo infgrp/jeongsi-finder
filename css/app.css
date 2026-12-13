@@ -509,3 +509,13 @@ table.cmp tbody th { color: var(--ink-2); font-size: 12px; white-space: nowrap; 
   .sheet footer { margin-top: 10px; font-size: 7.5pt; color: #444; }
   @page { size: A4; margin: 12mm; }
 }
+
+/* 지원 계획 화면의 학생 바로 가기 */
+.roster { display: flex; flex-direction: column; gap: 8px; }
+.roster .chips { max-height: 132px; overflow: auto; scrollbar-width: thin; padding: 2px; }
+.roster select.inp.roster-scope { width: auto; min-width: 0; flex: none; padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; }
+.chip.stu.none { opacity: 0.62; }
+.chip.stu.has { font-weight: 700; }
+.chip.stu .n { display: inline-block; min-width: 17px; margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
+.chip.stu[aria-pressed="true"] .n { background: #fff; color: var(--accent); }
+@media print { .roster { display: none !important; } }
