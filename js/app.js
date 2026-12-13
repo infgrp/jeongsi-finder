@@ -207,6 +207,7 @@ async function loadAnalyzer(buf, info, remember) {
     $('btnManual').disabled = false;
     if (S.students.length) refreshStudentStatus();
     onAnalyzerReady();
+    autoStart();
   } catch (e) {
     loadProgress = null;
     S.meta = null;
@@ -234,6 +235,7 @@ async function loadStudentsFile(buf, info, remember) {
       catch { toast('이 기기에 성적 파일을 기억하지 못했습니다(저장 공간 부족 등). 다음에 다시 골라야 합니다.'); }
     }
     if (!$('workspace').hidden) startWork(false);
+    else autoStart();
   } catch (e) {
     setStatus('stStudents', 'err', '✖ ' + esc(e.message));
   }
@@ -241,6 +243,7 @@ async function loadStudentsFile(buf, info, remember) {
 
 function routeFile(file) {
   if (!file) return;
+  S.autoStart = false;                  // 직접 파일을 고르기 시작했으면 자동으로 넘어가지 않는다
   const n = file.name.toLowerCase();
   const info = { name: file.name, size: file.size, lastModified: file.lastModified };
   file.arrayBuffer().then((buf) => {
@@ -262,6 +265,13 @@ function wireDrop(cardId, inputId) {
     card.classList.remove('over');
     for (const f of e.dataTransfer.files) routeFile(f);
   });
+}
+
+// 기억해 둔 두 파일이 모두 돌아왔으면 파일 고르는 화면을 건너뛰고 바로 학생 고르는 화면을 연다 (열 때 한 번만)
+function autoStart() {
+  if (!S.autoStart || !S.meta || !S.students.length || !$('workspace').hidden) return;
+  S.autoStart = false;
+  startWork(false);
 }
 
 // 설치한 앱(독립 창)으로 열었는가. 설치해 쓰는 기기는 개인 기기로 보고 성적 파일도 기본으로 기억한다.
@@ -287,6 +297,7 @@ async function restoreRemembered() {
     $('forgetAnalyzer').hidden = false;
     setStatus('stAnalyzer', '', `기억한 파일 <b>${esc(a.name)}</b> 불러오는 중…`, 2);
     S.hadAnalyzer = true;
+    S.autoStart = true;                  // 성적 파일도 기억되어 있으면 준비되는 대로 바로 시작
     loadAnalyzer(await a.blob.arrayBuffer(), a, false);
   }
   const s = await loadFile('students');

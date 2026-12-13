@@ -103,16 +103,18 @@
           <div class="glass panel no-print" id="pickPanel">
             <h3>학생 고르기 <small id="stuCount"></small></h3>
             <div id="pickFile">
-              <div class="row">
-                <label class="field">반<select class="inp" id="selBan"></select></label>
-                <label class="field">번호<select class="inp" id="selNum"></select></label>
-                <button class="btn icon" id="prevStu" title="이전 학생" aria-label="이전 학생">◀</button>
-                <button class="btn icon" id="nextStu" title="다음 학생" aria-label="다음 학생">▶</button>
+              <div class="row pick-row">
+                <label class="field ban">반<select class="inp" id="selBan"></select></label>
+                <label class="field">번호·이름<select class="inp" id="selNum"></select></label>
               </div>
-              <label class="field" style="margin-top:8px">이름 또는 3-20 처럼 찾기
-                <input class="inp" id="findStu" list="stuList" placeholder="이름 / 반-번호" autocomplete="off">
-                <datalist id="stuList"></datalist>
-              </label>
+              <div class="row" style="margin-top:8px">
+                <label class="field">이름 또는 3-20 처럼 찾기
+                  <input class="inp" id="findStu" list="stuList" placeholder="이름 / 반-번호" autocomplete="off">
+                  <datalist id="stuList"></datalist>
+                </label>
+                <button class="btn icon" id="prevStu" title="이전 학생 (Alt+↑)" aria-label="이전 학생">◀</button>
+                <button class="btn icon" id="nextStu" title="다음 학생 (Alt+↓)" aria-label="다음 학생">▶</button>
+              </div>
             </div>
             <div class="status warn" id="pickNone" hidden>
               성적 파일이 없어 학생을 고를 수 없습니다.

@@ -191,6 +191,7 @@ select option, select optgroup { color: var(--ink); background: #fff; }
 .row { display: flex; gap: 8px; align-items: flex-end; }
 .row > * { flex: 1; min-width: 0; }
 .row > .btn { flex: none; }
+.pick-row > .field.ban { flex: 0 0 82px; }          /* 반은 좁게, 번호·이름 칸을 넓게 (이름이 잘리지 않게) */
 
 .who { margin-top: 10px; padding: 10px 14px; border-radius: 16px; background: var(--accent-soft); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .who b { font-size: 17px; letter-spacing: -0.02em; color: var(--sky-950); }
