@@ -1,0 +1,30 @@
+# 상담방 저장 서버 설정. 배포: server/README.md 를 보세요.
+name = "jeongsi-finder-sync"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# 이 주소에서 연 앱만 서버를 쓸 수 있다 (쉼표로 구분)
+ALLOW_ORIGINS = "https://infgrp.github.io"
+
+# 아래 두 id 는 처음 배포할 때 만든 값으로 바꾼다 (server/README.md)
+[[d1_databases]]
+binding = "DB"
+database_name = "jeongsi-finder"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[kv_namespaces]]
+binding = "FILES"
+id = "00000000000000000000000000000000"
+
+# 이 컴퓨터에서 시험할 때 (npm run dev): 관리 암호는 .dev.vars 의 ADMIN_KEY
+[env.dev]
+[env.dev.vars]
+ALLOW_ORIGINS = "http://127.0.0.1:4191,http://localhost:4191"
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "jeongsi-finder"
+database_id = "00000000-0000-0000-0000-000000000000"
+[[env.dev.kv_namespaces]]
+binding = "FILES"
+id = "00000000000000000000000000000000"

@@ -519,3 +519,11 @@ table.cmp tbody th { color: var(--ink-2); font-size: 12px; white-space: nowrap; 
 .chip.stu .n { display: inline-block; min-width: 17px; margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
 .chip.stu[aria-pressed="true"] .n { background: #fff; color: var(--accent); }
 @media print { .roster { display: none !important; } }
+
+/* 상담방 동기화 */
+.btn.sync-on { color: #0a6b3d; border-color: rgba(21, 128, 61, 0.35); }
+.btn.sync-on.err { color: #b45309; border-color: rgba(180, 83, 9, 0.4); }
+.sync-msg { min-height: 18px; color: #b45309 !important; font-weight: 600; }
+.sync-file { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; margin: 8px 0; }
+.dlg-btns.wrap { flex-wrap: wrap; }
+.pc-by { font-size: 11.5px; color: var(--ink-3); margin-top: 4px; text-align: right; }

@@ -38,7 +38,10 @@ http.createServer(async (req, res) => {
     const st = await stat(file);
     if (!st.isFile()) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'Content-Type': TYPES[ext], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    res.end(await readFile(file));
+    let body = await readFile(file);
+    // 시험할 때만: 이 컴퓨터에서 띄운 저장 서버(server: npm run dev)에 연결할 수 있게 보안 정책을 넓혀서 보여 준다
+    if (p === '/index.html') body = Buffer.from(body.toString('utf8').replace(/connect-src [^;]*;/, (m) => m.replace(/'none'/, '').replace(';', ' http://127.0.0.1:8787;')));
+    res.end(body);
   } catch {
     res.writeHead(404).end();
   }

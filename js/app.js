@@ -2,8 +2,10 @@
 // 모든 계산은 이 브라우저 안(작업자 스레드)에서 한다. 네트워크를 쓰지 않는다.
 import { readStudents } from './students.js';
 import { subjectKey } from './subjects.js';
-import { saveFile, loadFile, removeFile, savePlan, removePlan, allPlans } from './store.js';
+import { saveFile, loadFile, removeFile, savePlan, removePlan, allPlans, clearPlans } from './store.js';
 import { studentTemplate, makeXlsx } from './xlsxwrite.js';
+import { SyncClient, deriveKeys, hiddenName, mergePlan, samePlan, sha256hex, roomIdOk } from './sync.js';
+import { SYNC_URL } from './config.js';
 
 const $ = (id) => document.getElementById(id);
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -45,7 +47,9 @@ const GROUPS = [
   { id: 'fl', label: '제2외', test: (a) => /외국어/.test(a), kind: 'grade', optional: true },
 ];
 
+const Sync = { client: null, name: '', dirty: new Set(), files: {}, busy: false, again: false, timer: 0, last: 0, err: '' };
 const S = {
+  snap: new Map(),  // 계획의 지난번 모습 (바뀐 곳 찾기용)
   meta: null,
   units: [],
   lines: [],
@@ -102,10 +106,26 @@ function planOf(key, create = false) {
   }
   return rec || null;
 }
+// 계획에서 무엇이 바뀌었는지: 지난번 모습(S.snap)과 견주어 바뀐 모집단위·내신 칸에 시각을 찍고, 뺀 것은 '뺀 시각'을 남긴다.
+// 여러 기기의 계획을 합칠 때 이 시각으로 나중에 고친 쪽을 고른다 (js/sync.js mergePlan).
+const snapOf = (rec) => ({ items: Object.fromEntries(rec.items.map((x) => [x.uk, x.status + '|' + (x.memo || '')])), nsn: { ...rec.nsn } });
+function stampChanges(rec) {
+  const now = Date.now();
+  const prev = S.snap.get(rec.key) || { items: {}, nsn: {} };
+  const cur = snapOf(rec);
+  for (const it of rec.items) if (prev.items[it.uk] !== cur.items[it.uk]) { it.t = now; if (Sync.name) it.by = Sync.name; }
+  for (const uk of Object.keys(prev.items)) if (!(uk in cur.items)) { rec.gone = rec.gone || {}; rec.gone[uk] = now; }
+  if (rec.gone) for (const uk of Object.keys(cur.items)) delete rec.gone[uk];
+  for (const r of new Set([...Object.keys(prev.nsn), ...Object.keys(cur.nsn)])) if (prev.nsn[r] !== cur.nsn[r]) { rec.nst = rec.nst || {}; rec.nst[r] = now; }
+  S.snap.set(rec.key, cur);
+}
 function persist(rec) {
   rec.updated = Date.now();
-  const empty = !rec.items.length && !Object.keys(rec.nsn).length;
-  if (empty) { S.plans.delete(rec.key); removePlan(rec.key).catch(() => {}); return; }
+  stampChanges(rec);
+  const shared = !!Sync.client && rec.key !== 'manual';         // 상담방에 올릴 기록: 비어도 '뺀 시각'을 전하려고 남겨 둔다
+  if (shared) { Sync.dirty.add(rec.key); syncSoon(); }
+  const empty = !rec.items.length && !Object.keys(rec.nsn).length && !shared;
+  if (empty) { S.plans.delete(rec.key); S.snap.delete(rec.key); removePlan(rec.key).catch(() => {}); return; }
   S.plans.set(rec.key, rec);
   savePlan(rec).catch(() => toast('이 브라우저에 계획을 저장하지 못했습니다(저장 공간 부족 등).'));
 }
@@ -166,7 +186,8 @@ function setStatus(id, kind, html, pct = null) {
 
 const fileDate = (ms) => { try { return new Date(ms).toLocaleDateString('ko-KR'); } catch { return ''; } };
 
-async function loadAnalyzer(buf, info, remember) {
+async function loadAnalyzer(buf, info, remember, picked = false) {
+  const fileRec = { name: info.name, size: info.size, lastModified: info.lastModified, blob: new Blob([buf]) };
   $('btnStart').disabled = true;
   $('btnManual').disabled = true;
   setStatus('stAnalyzer', '', `<b>${esc(info.name)}</b> 읽는 중…`, 3);
@@ -205,9 +226,11 @@ async function loadAnalyzer(buf, info, remember) {
     setStatus('stAnalyzer', 'ok', `✔ <b>${esc(meta.title || info.name)}</b><br>모집단위 ${S.units.length.toLocaleString()}개 · 준비 ${(r.ms / 1000).toFixed(1)}초${auth}${warn}`);
     $('btnStart').disabled = false;
     $('btnManual').disabled = false;
+    S.analyzerFile = fileRec;
     if (S.students.length) refreshStudentStatus();
     onAnalyzerReady();
     autoStart();
+    if (picked) offerUpload('analyzer');
   } catch (e) {
     loadProgress = null;
     S.meta = null;
@@ -223,7 +246,7 @@ function refreshStudentStatus(name) {
   setStatus('stStudents', 'ok', `✔ ${name ? `<b>${esc(name)}</b><br>` : ''}학생 ${S.students.length}명 · ${bans.length}개 반 (${Math.min(...bans)}~${Math.max(...bans)}반)${miss ? ` · 국어·수학 점수가 없는 학생 ${miss}명` : ''}`);
 }
 
-async function loadStudentsFile(buf, info, remember) {
+async function loadStudentsFile(buf, info, remember, picked = false) {
   setStatus('stStudents', '', `<b>${esc(info.name)}</b> 읽는 중…`);
   try {
     const { students } = await readStudents(new Uint8Array(buf));
@@ -236,6 +259,7 @@ async function loadStudentsFile(buf, info, remember) {
     }
     if (!$('workspace').hidden) startWork(false);
     else autoStart();
+    if (picked) offerUpload('students');
   } catch (e) {
     setStatus('stStudents', 'err', '✖ ' + esc(e.message));
   }
@@ -247,8 +271,8 @@ function routeFile(file) {
   const n = file.name.toLowerCase();
   const info = { name: file.name, size: file.size, lastModified: file.lastModified };
   file.arrayBuffer().then((buf) => {
-    if (n.endsWith('.xlsb')) loadAnalyzer(buf, info, $('rememberAnalyzer').checked);
-    else if (n.endsWith('.xlsx')) loadStudentsFile(buf, info, $('rememberStudents').checked);
+    if (n.endsWith('.xlsb')) loadAnalyzer(buf, info, $('rememberAnalyzer').checked, true);
+    else if (n.endsWith('.xlsx')) loadStudentsFile(buf, info, $('rememberStudents').checked, true);
     else toast('.xlsb(분석기) 또는 .xlsx(학생 성적) 파일을 골라 주세요.');
   });
 }
@@ -277,7 +301,7 @@ function autoStart() {
 // 설치한 앱(독립 창)으로 열었는가. 설치해 쓰는 기기는 개인 기기로 보고 성적 파일도 기본으로 기억한다.
 const isInstalledApp = () => ['standalone', 'minimal-ui', 'window-controls-overlay'].some((m) => matchMedia(`(display-mode: ${m})`).matches) || navigator.standalone === true;
 const PREF_STUDENTS = 'jeongsi-finder.rememberStudents';
-function readPref(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function readPref(key, dflt = null) { try { return localStorage.getItem(key) ?? dflt; } catch { return dflt; } }
 function writePref(key, on) { try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* 무시 */ } }
 // 브라우저가 저장 공간이 모자랄 때 기억한 파일을 지우지 않도록 요청한다
 function keepStorage() { try { navigator.storage?.persist?.().catch(() => {}); } catch { /* 무시 */ } }
@@ -1204,6 +1228,7 @@ function renderPlan() {
       ${sl ? `<div class="pc-ns${nsMissing ? ' warn' : ''}">${nsMissing ? '⚠ 내신 미입력 (기본값으로 계산)' : '내신 반영 (입력함)'}</div>` : ''}
       ${isGyodae(u) ? '<div class="pc-ns">교대: 수능만으로 판정</div>' : ''}
       <textarea class="memo" data-memo="${esc(it.uk)}" rows="2" placeholder="상담 메모">${esc(it.memo || '')}</textarea>
+      ${it.by && it.t ? `<div class="pc-by">${esc(it.by)} · ${new Date(it.t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>` : ''}
       <div class="pc-btns">
         ${isGND(u.gun) ? `<button class="btn small" data-pact="apply">${it.status === 'apply' ? '후보로 되돌리기' : '지원으로 정하기'}</button>` : ''}
         <button class="btn small" data-pact="open">자세히</button>
@@ -1558,6 +1583,264 @@ async function printClass() {
   }
 }
 
+// ------------------------------------------------------------------ 상담방 동기화
+// 여러 기기에서 상담한 계획·내신·메모와 두 파일을 저장 서버에 맞춘다. 서버에는 암호문만 간다 (js/sync.js).
+const hhmm = (ms) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+function setSyncPill() {
+  const b = $('btnSync');
+  b.hidden = !SYNC_URL;
+  if (!Sync.client) { b.textContent = '☁ 상담방'; b.className = 'btn small'; b.title = '여러 기기에서 같은 상담 자료를 쓰려면 상담방에 들어갑니다'; return; }
+  const st = Sync.busy ? '맞추는 중…' : Sync.err ? '연결 안 됨' : Sync.dirty.size ? `올릴 것 ${Sync.dirty.size}` : Sync.last ? hhmm(Sync.last) : '';
+  b.textContent = `☁ ${Sync.client.st.room}${st ? ' · ' + st : ''}`;
+  b.className = 'btn small sync-on' + (Sync.err ? ' err' : '');
+  b.title = Sync.err ? `${Sync.err} — 고친 내용은 이 기기에 남아 있고, 연결되면 올립니다.` : '상담방에 연결됨. 누르면 자세히 봅니다.';
+}
+
+const saveSyncState = () => (Sync.client ? saveFile('sync', { ...Sync.client.st, name: Sync.name, dirty: [...Sync.dirty], files: Sync.files }).catch(() => {}) : Promise.resolve());
+
+function syncSoon(ms = 1200) {
+  if (!Sync.client) return;
+  clearTimeout(Sync.timer);
+  Sync.timer = setTimeout(syncNow, ms);
+  setSyncPill();
+}
+
+// 서버에서 온 계획을 이 기기 것과 합친다. 화면에 보이는 내용이 바뀌었으면 true
+function adoptPlan(remote) {
+  if (!remote || typeof remote.key !== 'string' || !Array.isArray(remote.items) || remote.key === 'manual') return false;
+  remote.nsn = remote.nsn || {};
+  const local = S.plans.get(remote.key);
+  const merged = local ? mergePlan(local, remote) : remote;
+  if (local && !samePlan(merged, remote)) Sync.dirty.add(remote.key);        // 이 기기에만 있는 내용이 있다 → 올린다
+  if (local && samePlan(merged, local)) return false;
+  S.plans.set(merged.key, merged);
+  S.snap.set(merged.key, snapOf(merged));
+  savePlan(merged).catch(() => {});
+  return true;
+}
+
+async function fileSha(slot) {
+  const f = slot === 'analyzer' ? S.analyzerFile : S.studentsFile;
+  if (!f) return '';
+  if (!f.sha) f.sha = await sha256hex(await f.blob.arrayBuffer());
+  return f.sha;
+}
+
+// 서버의 파일 안내를 보고, 이 기기 파일과 다르면 내려받아 바꾼다
+async function adoptFile(slot, meta) {
+  if ((slot !== 'analyzer' && slot !== 'students') || !meta || typeof meta.blob !== 'string') return;
+  Sync.files[slot] = meta;
+  if (await fileSha(slot) === meta.sha) return;
+  const label = slot === 'analyzer' ? '분석기' : '성적';
+  setStatus(slot === 'analyzer' ? 'stAnalyzer' : 'stStudents', '', `상담방에서 ${label} 파일 <b>${esc(meta.name)}</b> 받는 중…`, 30);
+  const bytes = await Sync.client.getFile(meta.blob);
+  if (await sha256hex(bytes) !== meta.sha) throw new Error(`${label} 파일이 깨져서 받지 못했습니다.`);
+  const rec = { name: meta.name, size: meta.size, lastModified: meta.lastModified, blob: new Blob([bytes]), sha: meta.sha };
+  await saveFile(slot, rec).catch(() => {});
+  if (!S.started) S.autoStart = true;
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  if (slot === 'analyzer') { $('forgetAnalyzer').hidden = false; await loadAnalyzer(buf, rec, false); S.analyzerFile.sha = meta.sha; }
+  else { $('forgetStudents').hidden = false; await loadStudentsFile(buf, rec, false); if (S.studentsFile) S.studentsFile.sha = meta.sha; }
+  toast(`상담방의 ${label} 파일을 받았습니다${meta.by ? ` (${meta.by} 올림)` : ''}.`);
+}
+
+async function syncNow() {
+  if (!Sync.client) return;
+  if (Sync.busy) { Sync.again = true; return; }
+  clearTimeout(Sync.timer);
+  Sync.busy = true; Sync.again = false;
+  setSyncPill();
+  let touched = false, curTouched = false;
+  try {
+    for (const c of await Sync.client.pull()) {
+      if (c.kind === 'plan') { if (adoptPlan(c.value)) { touched = true; if (c.value.key === curKey()) curTouched = true; } }
+      else if (c.kind === 'file') await adoptFile(c.name, c.value);
+    }
+    for (const key of [...Sync.dirty]) {
+      const rec = S.plans.get(key);
+      if (!rec || key === 'manual') { Sync.dirty.delete(key); continue; }
+      const sentAt = rec.updated;
+      const final = await Sync.client.push('plan', await hiddenName(Sync.client.st.idKey, key), structuredClone(rec), (mine, theirs) => mergePlan(mine, theirs));
+      const now = S.plans.get(key);
+      if (now && now.updated !== sentAt) continue;                             // 올리는 사이에 또 고쳤다 → 다음에 다시
+      Sync.dirty.delete(key);
+      if (now && !samePlan(now, final)) { S.plans.set(key, final); S.snap.set(key, snapOf(final)); savePlan(final).catch(() => {}); touched = true; if (key === curKey()) curTouched = true; }
+    }
+    Sync.err = '';
+    Sync.last = Date.now();
+  } catch (e) {
+    Sync.err = e.message || '동기화 오류';
+    if (e.status === 401) Sync.err = '상담방 이름이나 암호가 맞지 않습니다';
+  } finally {
+    Sync.busy = false;
+    await saveSyncState();
+    setSyncPill();
+    if (!$('dlg').hidden && $('dlg').dataset.kind === 'sync') renderSyncDlg();
+    if (touched && !(document.activeElement && document.activeElement.tagName === 'TEXTAREA')) {   // 메모를 쓰는 중에는 화면을 건드리지 않는다
+      refreshMarks();
+      if (curTouched && S.res) recompute();
+    }
+    if (Sync.again || (Sync.dirty.size && !Sync.err)) syncSoon(Sync.again ? 300 : 4000);
+  }
+}
+
+// 이 기기에서 고른 파일을 상담방의 모든 기기가 쓰도록 올린다
+async function uploadFile(slot) {
+  const f = slot === 'analyzer' ? S.analyzerFile : S.studentsFile;
+  if (!Sync.client || !f) return;
+  const label = slot === 'analyzer' ? '분석기' : '성적';
+  try {
+    toast(`${label} 파일을 암호화해서 올리는 중…`);
+    const bytes = new Uint8Array(await f.blob.arrayBuffer());
+    const sha = await fileSha(slot);
+    const id = await Sync.client.putFile(bytes);
+    const old = Sync.files[slot];
+    const meta = { slot, name: f.name, size: f.size, lastModified: f.lastModified, sha, blob: id, by: Sync.name, at: Date.now() };
+    await Sync.client.push('file', slot, meta);
+    Sync.files[slot] = meta;
+    if (old && old.blob && old.blob !== id) Sync.client.delFile(old.blob);
+    await saveFile(slot, { ...f, sha }).catch(() => {});
+    $(slot === 'analyzer' ? 'forgetAnalyzer' : 'forgetStudents').hidden = false;
+    await saveSyncState();
+    toast(`${label} 파일을 상담방에 올렸습니다. 다른 기기는 다음에 맞출 때 받습니다.`);
+  } catch (e) {
+    toast(`${label} 파일을 올리지 못했습니다: ${e.message}`);
+  }
+  if (!$('dlg').hidden && $('dlg').dataset.kind === 'sync') renderSyncDlg();
+}
+
+async function offerUpload(slot) {
+  if (!Sync.client) return;
+  const sha = await fileSha(slot);
+  if (!sha || (Sync.files[slot] && Sync.files[slot].sha === sha)) return;
+  const label = slot === 'analyzer' ? '분석기' : '성적';
+  const cur = Sync.files[slot];
+  openDlg(`<h3>${label} 파일을 상담방에 올릴까요?</h3>
+    <p>올리면 상담방 <b>${esc(Sync.client.st.room)}</b>에 들어온 <b>모든 기기</b>가 이 파일로 바뀝니다. 암호화해서 올립니다.</p>
+    ${cur ? `<p class="u-sub">지금 상담방의 파일: ${esc(cur.name)} (${esc(cur.by || '')} · ${new Date(cur.at).toLocaleString('ko-KR')})</p>` : `<p class="u-sub">상담방에는 아직 ${label} 파일이 없습니다.</p>`}
+    <div class="dlg-btns"><button class="btn small" data-dlg="cancel">이 기기에서만 쓰기</button><button class="btn small primary" data-dlg="ok">상담방에 올리기</button></div>`, () => uploadFile(slot));
+}
+
+function renderSyncDlg(msg = '') {
+  const d = $('dlg');
+  d.dataset.kind = 'sync';
+  if (!Sync.client) {
+    const keep = (id) => { const el = d.querySelector('#' + id); return el ? esc(el.value) : ''; };
+    const making = d.dataset.make === '1';
+    d.innerHTML = `<h3>${making ? '새 상담방 만들기' : '상담방 들어가기'}</h3>
+      <p>같은 상담방에 들어온 기기들은 분석기·성적 파일과 지원 계획·내신·메모를 함께 씁니다. 자료는 <b>이 기기에서 암호화한 뒤</b> 저장 서버에 올라가고, 암호는 서버로 가지 않습니다.</p>
+      <label class="field dark">상담방 이름 <span class="u-sub">영문 소문자·숫자·- (3~40자)</span><input class="inp light" id="syRoom" autocomplete="off" autocapitalize="none" spellcheck="false" value="${keep('syRoom')}"></label>
+      <label class="field dark">상담방 암호 <span class="u-sub">10자 이상. 잊으면 되찾을 수 없습니다</span><input class="inp light" id="syPass" type="password" autocomplete="off" value="${keep('syPass')}"></label>
+      <label class="field dark">내 이름 <span class="u-sub">누가 고쳤는지 표시됩니다</span><input class="inp light" id="syName" autocomplete="off" value="${keep('syName') || esc(readPref('jeongsi-finder.syncName', '') || '')}"></label>
+      ${making ? `<label class="field dark">관리 암호 <span class="u-sub">서버를 만든 사람만 압니다</span><input class="inp light" id="syAdmin" type="password" autocomplete="off" value="${keep('syAdmin')}"></label>` : ''}
+      <p class="u-sub">들어가면 상담방의 파일과 계획이 이 기기에 저장됩니다. 여럿이 쓰는 컴퓨터에서는 다 쓴 뒤 '나가면서 이 기기 자료 지우기'를 누르세요.</p>
+      <p class="sync-msg" id="syMsg">${esc(msg)}</p>
+      <div class="dlg-btns"><button class="btn small" data-sy="close">닫기</button><button class="btn small" data-sy="mode">${making ? '있는 상담방에 들어가기' : '새 상담방 만들기'}</button><button class="btn small primary" data-sy="join">${making ? '만들고 들어가기' : '들어가기'}</button></div>`;
+    return;
+  }
+  const fileLine = (slot, label) => {
+    const m = Sync.files[slot];
+    const mine = slot === 'analyzer' ? S.analyzerFile : S.studentsFile;
+    const differs = mine && (!m || (mine.sha && mine.sha !== m.sha) || (!mine.sha && mine.name !== m.name));
+    return `<div class="sync-file"><b>${label}</b> ${m ? `${esc(m.name)} <span class="u-sub">${esc(m.by || '')} · ${new Date(m.at).toLocaleString('ko-KR')}</span>` : '<span class="u-sub">상담방에 아직 없음</span>'}
+      ${differs ? `<button class="btn small" data-sy="up-${slot}">이 기기의 파일 올리기</button>` : ''}</div>`;
+  };
+  const shared = [...S.plans.values()].filter((r) => r.key !== 'manual' && r.items.length).length;
+  d.innerHTML = `<h3>상담방 ${esc(Sync.client.st.room)}</h3>
+    <p>${Sync.err ? `⚠ ${esc(Sync.err)}. 고친 내용은 이 기기에 남아 있고 연결되면 올립니다.` : Sync.busy ? '맞추는 중…' : `맞춤 ${Sync.last ? hhmm(Sync.last) : '-'} · 계획을 담은 학생 ${shared}명${Sync.dirty.size ? ` · 올릴 것 ${Sync.dirty.size}` : ''}`}</p>
+    <p class="u-sub">내 이름: ${esc(Sync.name || '(없음)')}</p>
+    ${fileLine('analyzer', '분석기')}${fileLine('students', '성적 파일')}
+    <p class="sync-msg" id="syMsg">${esc(msg)}</p>
+    <div class="dlg-btns wrap"><button class="btn small" data-sy="wipe" title="상담방에서 나가고 이 기기에 저장된 파일과 계획을 모두 지웁니다 (서버의 자료는 그대로)">나가면서 이 기기 자료 지우기</button><button class="btn small" data-sy="leave" title="이 기기의 자료는 그대로 두고 더는 맞추지 않습니다">나가기</button><button class="btn small" data-sy="now">지금 맞추기</button><button class="btn small primary" data-sy="close">닫기</button></div>`;
+}
+
+function openSyncDlg() {
+  const d = $('dlg');
+  d.dataset.make = '';
+  renderSyncDlg();
+  d.hidden = false;
+  $('dlgBg').hidden = false;
+  const close = () => { d.hidden = true; $('dlgBg').hidden = true; d.onclick = null; d.onkeydown = null; d.dataset.kind = ''; };
+  d.onkeydown = (e) => { if (e.key === 'Escape') close(); };
+  d.onclick = async (e) => {
+    const b = e.target.closest('button[data-sy]');
+    if (!b) return;
+    const act = b.dataset.sy;
+    if (act === 'close') close();
+    else if (act === 'mode') { d.dataset.make = d.dataset.make === '1' ? '' : '1'; renderSyncDlg(); }
+    else if (act === 'now') syncNow();
+    else if (act === 'up-analyzer' || act === 'up-students') { b.disabled = true; uploadFile(act.slice(3)); }
+    else if (act === 'leave' || act === 'wipe') {
+      if (act === 'wipe' && !confirm('이 기기에 저장된 분석기·성적 파일과 모든 지원 계획을 지웁니다. 상담방(서버)의 자료는 그대로 남습니다. 지울까요?')) return;
+      if (act === 'leave' && Sync.dirty.size && !confirm(`아직 올리지 못한 계획이 ${Sync.dirty.size}건 있습니다. 그래도 나갈까요?`)) return;
+      await leaveRoom(act === 'wipe');
+      close();
+    } else if (act === 'join') {
+      const room = d.querySelector('#syRoom').value.trim().toLowerCase();
+      const pass = d.querySelector('#syPass').value;
+      const name = d.querySelector('#syName').value.trim().slice(0, 20);
+      const admin = d.querySelector('#syAdmin') ? d.querySelector('#syAdmin').value : null;
+      const say = (t) => { d.querySelector('#syMsg').textContent = t; };
+      if (!roomIdOk(room)) return say('상담방 이름은 영문 소문자·숫자·- 로 3~40자입니다.');
+      if (pass.length < 10) return say('암호는 10자 이상으로 정해 주세요.');
+      if (!name) return say('내 이름을 넣어 주세요.');
+      b.disabled = true;
+      say('암호로 열쇠를 만드는 중…');
+      try {
+        const keys = await deriveKeys(room, pass);
+        if (admin !== null) { say('상담방을 만드는 중…'); await SyncClient.create(SYNC_URL, room, keys.token, admin); }
+        const client = new SyncClient({ url: SYNC_URL, room, ...keys, since: 0, vers: {} });
+        say('상담방에 들어가는 중…');
+        await client.req('GET', `/r/${room}/changes?since=2000000000`);       // 이름·암호가 맞는지 먼저 본다
+        Sync.client = client; Sync.name = name; Sync.files = {}; Sync.err = '';
+        try { localStorage.setItem('jeongsi-finder.syncName', name); } catch { /* 무시 */ }
+        for (const r of S.plans.values()) if (r.key !== 'manual') Sync.dirty.add(r.key);   // 이 기기에 있던 계획도 올린다
+        await saveSyncState();
+        keepStorage();
+        renderSyncDlg('들어왔습니다. 자료를 맞추는 중…');
+        await syncNow();
+      } catch (err) {
+        b.disabled = false;
+        say(err.message || '들어가지 못했습니다.');
+      }
+    }
+  };
+}
+
+async function leaveRoom(wipe) {
+  clearTimeout(Sync.timer);
+  Sync.client = null; Sync.dirty.clear(); Sync.files = {}; Sync.err = '';
+  await removeFile('sync').catch(() => {});
+  if (wipe) {
+    await Promise.all([clearPlans().catch(() => {}), removeFile('analyzer').catch(() => {}), removeFile('students').catch(() => {})]);
+    location.reload();
+    return;
+  }
+  setSyncPill();
+  toast('상담방에서 나왔습니다. 이 기기의 자료는 그대로 있습니다.');
+}
+
+async function restoreSync() {
+  setSyncPill();
+  if (!SYNC_URL) return;
+  const st = await loadFile('sync');
+  if (!st || !st.enc || !st.token) return;
+  Sync.client = new SyncClient({ url: SYNC_URL, room: st.room, enc: st.enc, idKey: st.idKey, token: st.token, since: st.since, vers: st.vers });
+  Sync.name = st.name || '';
+  Sync.files = st.files || {};
+  for (const k of st.dirty || []) Sync.dirty.add(k);
+  setSyncPill();
+  syncNow();
+}
+
+function wireSync() {
+  $('btnSync').addEventListener('click', openSyncDlg);
+  setInterval(() => { if (Sync.client && document.visibilityState === 'visible') syncNow(); }, 25000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+  window.addEventListener('online', () => syncNow());
+}
+
 // ------------------------------------------------------------------ 계획 파일로 저장·불러오기
 function saveBlob(name, blob) {
   const url = URL.createObjectURL(blob);
@@ -1907,10 +2190,11 @@ function init() {
     return;
   }
   allPlans().then((list) => {
-    for (const r of list) if (r && r.key) { r.nsn = r.nsn || {}; r.items = r.items || []; S.plans.set(r.key, r); }
+    for (const r of list) if (r && r.key) { r.nsn = r.nsn || {}; r.items = r.items || []; S.plans.set(r.key, r); S.snap.set(r.key, snapOf(r)); }
     if (S.res) { recompute(); updateTabCounts(); }
   });
-  restoreRemembered();
+  restoreRemembered().then(restoreSync);
+  wireSync();
 }
 
 init();
