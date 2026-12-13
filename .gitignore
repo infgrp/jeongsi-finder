@@ -15,3 +15,5 @@ Thumbs.db
 # 저장 서버 개발용
 .wrangler/
 .dev.vars
+
+ADMIN_KEY.txt

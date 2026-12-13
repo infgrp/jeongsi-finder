@@ -7,8 +7,8 @@
   <meta name="description" content="고속성장분석기(실채점판)와 학생 수능 성적 파일로 반·번호를 골라 지원 가능한 대학·학과를 찾습니다. 파일은 이 브라우저 안에서만 계산합니다.">
   <meta name="theme-color" content="#dbeffd">
   <meta name="referrer" content="no-referrer">
-  <!-- 파일을 밖으로 보낼 수 없도록: 네트워크 연결(connect-src)을 막는다 -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+  <!-- 네트워크 연결(connect-src)은 상담방 저장 서버 한 곳만 허용한다. 그곳에도 이 기기에서 암호화한 것만 보낸다 -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://jeongsi-finder-sync.infgrp.workers.dev; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232b9bf0'/%3E%3Cpath d='M32 14 8 26l24 12 24-12z' fill='%23f0f9ff'/%3E%3Cpath d='M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z' fill='%23bae6fd'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/app.css">
   <script type="module" src="js/app.js"></script>
@@ -31,7 +31,7 @@
       </div>
     </div>
     <div class="top-actions">
-      <span class="lock" title="파일을 인터넷으로 보내지 않고 이 브라우저 안에서만 읽고 계산합니다.">🔒 이 기기 안에서만 계산</span>
+      <span class="lock" title="계산은 이 브라우저 안에서만 합니다. 상담방에 들어갔을 때만 자료를 암호화해 저장 서버에 올립니다.">🔒 이 기기 안에서만 계산</span>
       <button class="btn small" id="btnSync" hidden>☁ 상담방</button>
       <button class="btn small" id="btnFiles" hidden>파일 바꾸기</button>
       <button class="btn small" id="btnPrint" hidden>인쇄</button>
@@ -81,11 +81,12 @@
       <div class="glass notice">
         <h4>꼭 읽어 주세요</h4>
         <ul>
-          <li>두 파일은 <b>이 브라우저 안에서만</b> 읽고 계산합니다. 어떤 서버로도 보내지 않습니다. '기억하기'를 켜면 이 기기의 브라우저 저장소에만 남습니다.</li>
+          <li>두 파일은 <b>이 브라우저 안에서만</b> 읽고 계산합니다. '기억하기'를 켜면 이 기기의 브라우저 저장소에 남습니다.</li>
+          <li>위쪽 <b>☁ 상담방</b>에 들어가면 여러 기기(컴퓨터·스마트폰)가 파일과 지원 계획을 함께 씁니다. 이때만 자료를 <b>이 기기에서 암호화해</b> 저장 서버에 올리고, 상담방 암호는 서버로 가지 않습니다. 들어가지 않으면 어디로도 보내지 않습니다.</li>
           <li>고속성장분석기는 제작자에게 저작권이 있는 자료입니다. 제작자에게 정식으로 받은 본인(학교) 파일만 쓰고, 다른 사람에게 파일을 넘기거나 분석 결과를 외부에 알리지 마세요. 이 앱에는 분석기 자료가 들어 있지 않습니다.</li>
           <li>결과는 분석기 계산을 그대로 따른 예측입니다. 실제 합격을 보장하지 않으며, 모집 요강과 함께 확인하세요.</li>
           <li>내신을 반영하는 대학(고려대 교과, 연세대, 서울대 교과평가, 중앙대, 동국대 사범계 등)을 지원 계획에 담으면 내신을 넣으라고 묻습니다. 넣지 않으면 분석기 기본값으로 계산합니다. 교대는 분석기가 수능만으로 판정합니다.</li>
-          <li>학생별 지원 계획과 넣은 내신은 이 기기 브라우저에만 저장됩니다. 다른 컴퓨터로 옮길 때는 '계획 파일로 저장'을 씁니다.</li>
+          <li>상담방을 쓰지 않으면 학생별 지원 계획과 넣은 내신은 이 기기 브라우저에만 저장됩니다. 따로 보관할 때는 '엑셀로 내려받기'나 '계획 파일로 저장'을 씁니다.</li>
         </ul>
       </div>
     </section>
@@ -246,7 +247,7 @@
               <button class="btn small" id="plImport">계획 파일 불러오기</button>
               <input type="file" id="plFile" accept=".json,application/json" hidden>
             </div>
-            <p class="calc-state" style="margin:0">학생별 결과표의 ☆를 누르거나 상세 창에서 담습니다. 가·나·다군마다 하나를 '지원'으로 정할 수 있습니다. 계획은 이 기기 브라우저에만 저장됩니다.</p>
+            <p class="calc-state" style="margin:0">학생별 결과표의 ☆를 누르거나 상세 창에서 담습니다. 가·나·다군마다 하나를 '지원'으로 정할 수 있습니다. 계획은 이 기기에 저장되고, 상담방에 들어가 있으면 다른 기기와 맞춰집니다.</p>
           </div>
           <div class="glass-light plan-wrap">
             <div class="plan-empty" id="plEmpty">아직 담은 모집단위가 없습니다. <button class="linkbtn dark" id="plToList">학생별 지원 가능 대학</button>에서 ☆를 눌러 담으세요.</div>
