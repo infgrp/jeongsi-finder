@@ -133,6 +133,8 @@ main { padding: 14px; max-width: 1680px; margin: 0 auto; }
 .status { font-size: 13px; min-height: 20px; color: var(--ink-2); }
 .status.ok { color: #15803d; font-weight: 600; }
 .status.err { color: #dc2626; font-weight: 600; }
+.status.warn { color: #b45309; font-weight: 600; }
+#pickNone .btn { margin-top: 6px; }
 .status .bar { height: 6px; border-radius: 6px; background: var(--fill); overflow: hidden; margin-top: 6px; }
 .status .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--sky-400), var(--accent)); border-radius: 6px; transition: width 0.2s; }
 

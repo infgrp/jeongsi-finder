@@ -173,6 +173,7 @@ async function loadAnalyzer(buf, info, remember) {
   if (remember) {
     try {
       await saveFile('analyzer', { name: info.name, size: info.size, lastModified: info.lastModified, blob: new Blob([buf]) });
+      keepStorage();
       $('forgetAnalyzer').hidden = false;
     } catch { toast('이 브라우저에 파일을 기억하지 못했습니다(저장 공간 부족 등). 계산은 그대로 됩니다.'); }
   }
@@ -226,9 +227,11 @@ async function loadStudentsFile(buf, info, remember) {
   try {
     const { students } = await readStudents(new Uint8Array(buf));
     S.students = students;
+    S.studentsFile = { name: info.name, size: info.size, lastModified: info.lastModified, blob: new Blob([buf]) };
     refreshStudentStatus(info.name);
     if (remember) {
-      try { await saveFile('students', { name: info.name, size: info.size, lastModified: info.lastModified, blob: new Blob([buf]) }); $('forgetStudents').hidden = false; } catch { /* 무시 */ }
+      try { await saveFile('students', { name: info.name, size: info.size, lastModified: info.lastModified, blob: new Blob([buf]) }); $('forgetStudents').hidden = false; keepStorage(); }
+      catch { toast('이 기기에 성적 파일을 기억하지 못했습니다(저장 공간 부족 등). 다음에 다시 골라야 합니다.'); }
     }
     if (!$('workspace').hidden) startWork(false);
   } catch (e) {
@@ -261,11 +264,29 @@ function wireDrop(cardId, inputId) {
   });
 }
 
+// 설치한 앱(독립 창)으로 열었는가. 설치해 쓰는 기기는 개인 기기로 보고 성적 파일도 기본으로 기억한다.
+const isInstalledApp = () => ['standalone', 'minimal-ui', 'window-controls-overlay'].some((m) => matchMedia(`(display-mode: ${m})`).matches) || navigator.standalone === true;
+const PREF_STUDENTS = 'jeongsi-finder.rememberStudents';
+function readPref(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function writePref(key, on) { try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* 무시 */ } }
+// 브라우저가 저장 공간이 모자랄 때 기억한 파일을 지우지 않도록 요청한다
+function keepStorage() { try { navigator.storage?.persist?.().catch(() => {}); } catch { /* 무시 */ } }
+
+// 성적 파일이 없을 때 첫 화면에 까닭과 할 일을 알린다 (분석기만 기억되어 있으면 학생을 고를 수 없으므로)
+function noteNoStudents() {
+  if (S.students.length || $('stStudents').classList.contains('err')) return;
+  const why = S.hadAnalyzer ? '분석기 파일은 기억해 두었지만 <b>성적 파일은 이 기기에 기억되어 있지 않습니다.</b> ' : '';
+  setStatus('stStudents', 'warn', `${why}학생을 고르려면 성적 파일을 골라 주세요.${$('rememberStudents').checked ? '' : " 아래 '이 기기에 기억하기'를 켜면 다음부터 다시 고르지 않아도 됩니다."}`);
+}
+
 async function restoreRemembered() {
+  const pref = readPref(PREF_STUDENTS);
+  $('rememberStudents').checked = pref === null ? isInstalledApp() : pref === '1';
   const a = await loadFile('analyzer');
   if (a && a.blob) {
     $('forgetAnalyzer').hidden = false;
     setStatus('stAnalyzer', '', `기억한 파일 <b>${esc(a.name)}</b> 불러오는 중…`, 2);
+    S.hadAnalyzer = true;
     loadAnalyzer(await a.blob.arrayBuffer(), a, false);
   }
   const s = await loadFile('students');
@@ -273,6 +294,8 @@ async function restoreRemembered() {
     $('forgetStudents').hidden = false;
     $('rememberStudents').checked = true;
     loadStudentsFile(await s.blob.arrayBuffer(), s, false);
+  } else if (S.hadAnalyzer) {
+    noteNoStudents();
   }
 }
 
@@ -286,11 +309,13 @@ function onAnalyzerReady() {
 function startWork(manual) {
   if (!S.meta) return;
   S.manual = manual || !S.students.length;
+  S.started = true;
   $('setup').hidden = true;
   $('workspace').hidden = false;
   $('btnFiles').hidden = false;
   $('btnPrint').hidden = false;
   $('pickFile').hidden = S.manual;
+  $('pickNone').hidden = !!S.students.length;          // 성적 파일이 없으면 작업 화면에서도 바로 고를 수 있게
   $('stuCount').textContent = S.manual ? '' : `${S.students.length}명`;
   $('btnReset').hidden = S.manual;
   fillStudentPickers();
@@ -1691,13 +1716,30 @@ function init() {
   $('foldNote').addEventListener('click', (e) => { const b = e.target.closest('[data-level]'); if (!b) return; S.level = b.dataset.level; S.shown = 100; renderResults(); });
   $('btnTemplate').addEventListener('click', downloadTemplate);
   $('dlgBg').addEventListener('click', () => { $('dlg').hidden = true; $('dlgBg').hidden = true; });
-  $('btnStart').addEventListener('click', () => startWork(false));
+  $('btnStart').addEventListener('click', () => {
+    if (!S.students.length && !S.started) {          // 성적 파일이 없으면 학생을 고를 수 없다: 조용히 직접 입력으로 넘기지 않고 알린다
+      noteNoStudents();
+      toast("성적 파일을 먼저 골라 주세요. 점수만 넣어 보려면 '점수 직접 넣기'를 누르세요.");
+      $('dropStudents').querySelector('.zone').focus();
+      return;
+    }
+    startWork(false);
+  });
+  $('btnPickStudents').addEventListener('click', () => $('fileStudents').click());
   $('btnManual').addEventListener('click', () => { S.g = {}; startWork(true); });
   $('btnFiles').addEventListener('click', () => { $('workspace').hidden = true; $('setup').hidden = false; $('btnStart').textContent = '돌아가기'; window.scrollTo(0, 0); });
   $('btnPrint').addEventListener('click', () => window.print());
   $('forgetAnalyzer').addEventListener('click', async () => { await removeFile('analyzer').catch(() => {}); $('forgetAnalyzer').hidden = true; toast('기억한 분석기 파일을 지웠습니다.'); });
-  $('forgetStudents').addEventListener('click', async () => { await removeFile('students').catch(() => {}); $('forgetStudents').hidden = true; $('rememberStudents').checked = false; toast('기억한 성적 파일을 지웠습니다.'); });
-  $('rememberStudents').addEventListener('change', async (e) => { if (!e.target.checked) { await removeFile('students').catch(() => {}); $('forgetStudents').hidden = true; } });
+  $('forgetStudents').addEventListener('click', async () => { await removeFile('students').catch(() => {}); $('forgetStudents').hidden = true; $('rememberStudents').checked = false; writePref(PREF_STUDENTS, false); toast('기억한 성적 파일을 지웠습니다.'); });
+  $('rememberStudents').addEventListener('change', async (e) => {
+    writePref(PREF_STUDENTS, e.target.checked);
+    if (!e.target.checked) { await removeFile('students').catch(() => {}); $('forgetStudents').hidden = true; }
+    else if (S.studentsFile) {                        // 이미 읽은 파일이 있으면 다시 고르지 않아도 지금 기억한다
+      try { await saveFile('students', S.studentsFile); $('forgetStudents').hidden = false; keepStorage(); toast('성적 파일을 이 기기에 기억했습니다.'); }
+      catch { toast('이 기기에 성적 파일을 기억하지 못했습니다(저장 공간 부족 등).'); }
+    }
+    noteNoStudents();
+  });
   $('rememberAnalyzer').addEventListener('change', async (e) => { if (!e.target.checked) { await removeFile('analyzer').catch(() => {}); $('forgetAnalyzer').hidden = true; } });
   $('selBan').addEventListener('change', (e) => {
     const ban = Number(e.target.value);
