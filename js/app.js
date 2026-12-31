@@ -5,6 +5,7 @@ import { subjectKey } from './subjects.js';
 import { saveFile, loadFile, removeFile, savePlan, removePlan, allPlans, clearPlans } from './store.js';
 import { studentTemplate, makeXlsx } from './xlsxwrite.js';
 import { SyncClient, deriveKeys, hiddenName, mergePlan, samePlan, sha256hex, roomIdOk } from './sync.js';
+import { readXlsxGrids, analyze, extract, match, findUniv, baseUniv, mergeCaps } from './caps.js';
 import { SYNC_URL } from './config.js';
 
 const $ = (id) => document.getElementById(id);
@@ -14,6 +15,8 @@ const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const f2 = (x) => (isNum(x) ? x.toFixed(2) : '-');
 // 분석기는 아직 모르는 인원(수시 이월 등)을 0.01 로 적어 둔다
 const capText = (c) => (isNum(c) ? (c > 0 && c < 1 ? '<span title="인원 미정 (분석기 값 ' + c + ')">미정</span>' : String(c)) : '-');
+// 대학이 알린 인원으로 바꾼 곳은 표시를 달고, 처음 값과 출처를 알려 준다
+const capHtml = (u) => (u.capBy ? `<span class="capnew${u.cap ? '' : ' none'}" title="${esc(`대학이 알린 인원 (${u.capBy.src || '직접 넣음'}) · 분석기 값: ${String(u.gun0)} ${u.cap0 > 0 && u.cap0 < 1 ? '미정' : u.cap0}`)}">${u.cap ? u.cap : '없음'}</span>` : capText(u.cap));
 const signed = (x) => (isNum(x) ? (x > 0 ? '+' : '') + x.toFixed(2) : '-');
 
 const CATS = [
@@ -47,8 +50,9 @@ const GROUPS = [
   { id: 'fl', label: '제2외', test: (a) => /외국어/.test(a), kind: 'grade', optional: true },
 ];
 
-const Sync = { client: null, name: '', dirty: new Set(), files: {}, busy: false, again: false, timer: 0, last: 0, err: '' };
+const Sync = { client: null, name: '', dirty: new Set(), capDirty: new Set(), files: {}, busy: false, again: false, timer: 0, last: 0, err: '' };
 const S = {
+  caps: {},         // 대학이 알린 모집인원: { '대학|모집단위|처음 군': { c: 인원(null 이면 되돌림), g: 군, src, t, by } }
   snap: new Map(),  // 계획의 지난번 모습 (바뀐 곳 찾기용)
   meta: null,
   units: [],
@@ -93,7 +97,8 @@ const LEVELS = {
 
 const stuKey = (st) => `${st.ban}-${st.num}-${st.name || ''}`;
 const curKey = () => (S.manual || S.cur < 0 ? 'manual' : stuKey(S.students[S.cur]));
-const ukOf = (u) => `${u.univ}|${u.major}|${u.gun}`;
+// 군은 분석기에 적힌 처음 값으로 부른다: 이월로 군이 정해져도(수시이월 → 다군) 담아 둔 계획을 그대로 찾는다
+const ukOf = (u) => `${u.univ}|${u.major}|${u.gun0 ?? u.gun}`;
 const gunLabel = (g) => (/^[가나다]$/.test(String(g)) ? g + '군' : String(g ?? ''));
 const isGND = (g) => /^[가나다]$/.test(String(g));
 
@@ -210,8 +215,11 @@ async function loadAnalyzer(buf, info, remember, picked = false) {
     S.meta = meta;
     S.units = meta.units;
     S.lines = meta.lines;
+    for (const u of S.units) { u.gun0 = u.gun; u.cap0 = u.cap; }
     S.keys = new Set(meta.subjects.filter((s) => !s.formula).map((s) => s.key));
     S.ukIdx = new Map(S.units.map((u, i) => [ukOf(u), i]));
+    applyCaps();
+    $('btnCaps').hidden = false;
     S.slots = meta.naesin || [];
     S.slotOfConv = new Map();
     for (const sl of S.slots) {
@@ -273,6 +281,7 @@ function routeFile(file) {
   file.arrayBuffer().then((buf) => {
     if (n.endsWith('.xlsb')) loadAnalyzer(buf, info, $('rememberAnalyzer').checked, true);
     else if (n.endsWith('.xlsx')) loadStudentsFile(buf, info, $('rememberStudents').checked, true);
+    else if (n.endsWith('.pdf')) { if (S.meta) openCaps([file]); else toast('분석기 파일을 먼저 불러온 뒤 모집인원 PDF를 넣어 주세요.'); }
     else toast('.xlsb(분석기) 또는 .xlsx(학생 성적) 파일을 골라 주세요.');
   });
 }
@@ -888,7 +897,7 @@ function renderTable() {
       <td class="c"><span class="gun">${esc(u.gun)}</span></td>
       <td><div class="u-name">${esc(u.univ)}</div><div class="u-major">${esc(u.major)}${tags.join('')}</div></td>
       <td class="hide-sm nowrap"><div>${esc(u.sido)}</div><div class="u-sub">${esc(u.sigun)}</div></td>
-      <td class="num">${capText(u.cap)}</td>
+      <td class="num">${capHtml(u)}</td>
       <td class="num mine">${f2(myScore(b, i, 2))}</td>
       <td class="num cut3">${f2(cutAt(b, i, 0))} · <b>${f2(cutAt(b, i, 1))}</b> · ${f2(cutAt(b, i, 2))}</td>
       <td class="num gap ${gp.cls}">${gp.txt}</td>
@@ -952,7 +961,7 @@ function openDrawer(i) {
   const r = [u.rK, u.rM, u.rT].map((x) => (isNum(x) ? Math.round(x * 1000) / 10 + '%' : (x ?? '-'))).join(' / ');
   $('drawer').innerHTML = `<button class="btn small close-x" id="dClose" aria-label="닫기">✕ 닫기</button>
     <h2 id="dTitle">${esc(u.univ)}</h2>
-    <p class="sub">${esc(u.major)} · ${esc(/^[가나다]$/.test(String(u.gun)) ? u.gun + '군' : u.gun)} · ${esc(u.sido)} ${esc(u.sigun)} · 모집 ${isNum(u.cap) && u.cap >= 1 ? u.cap + '명' : capText(u.cap)}</p>
+    <p class="sub">${esc(u.major)} · ${esc(/^[가나다]$/.test(String(u.gun)) ? u.gun + '군' : u.gun)} · ${esc(u.sido)} ${esc(u.sigun)} · 모집 ${capHtml(u)}${isNum(u.cap) && u.cap >= 1 ? '명' : ''}</p>
     <div><span class="badge ${CATS[c].cls}">${esc(t)}</span></div>
     ${drawerActions(i)}
     ${meter}
@@ -1077,6 +1086,8 @@ function setNaesinValue(row, v) {
 // 대화 상자 (내신 넣기 등)
 function openDlg(html, onOk) {
   const d = $('dlg');
+  d.classList.remove('wide');
+  d.dataset.kind = '';
   d.innerHTML = html;
   d.hidden = false;
   $('dlgBg').hidden = false;
@@ -1328,7 +1339,7 @@ function renderCmp() {
   const rows = [
     ['판정', (i) => (S.res ? `<span class="badge ${CATS[S.cats[i]].cls}">${esc(S.res.verdictNames[S.res.bases[0].verdict[i]])}</span>` : '-')],
     ['모집군 · 지역', (i, u) => `${esc(gunLabel(u.gun))} · ${esc(u.sido)} ${esc(u.sigun)}`],
-    ['모집 인원', (i, u) => capText(u.cap)],
+    ['모집 인원', (i, u) => capHtml(u)],
     ['내 점수 (수능+내신)', (i) => (S.res ? `<b>${f2(myScore(b, i, 2))}</b> <span class="u-sub">(${f2(myScore(b, i, 0))} + ${f2(myScore(b, i, 1))})</span>` : '-')],
     ['적정 · 예상 · 소신', (i) => `${f2(cutAt(b, i, 0))} · <b>${f2(cutAt(b, i, 1))}</b> · ${f2(cutAt(b, i, 2))}`],
     ['점수 차', (i) => { if (!S.res) return '-'; const g = gapOf(b, i); return `<span class="${g.cls}">${g.txt}</span>`; }],
@@ -1591,13 +1602,13 @@ function setSyncPill() {
   const b = $('btnSync');
   b.hidden = !SYNC_URL;
   if (!Sync.client) { b.textContent = '☁ 상담방'; b.className = 'btn small'; b.title = '여러 기기에서 같은 상담 자료를 쓰려면 상담방에 들어갑니다'; return; }
-  const st = Sync.busy ? '맞추는 중…' : Sync.err ? '연결 안 됨' : Sync.dirty.size ? `올릴 것 ${Sync.dirty.size}` : Sync.last ? hhmm(Sync.last) : '';
+  const st = Sync.busy ? '맞추는 중…' : Sync.err ? '연결 안 됨' : Sync.dirty.size + Sync.capDirty.size ? `올릴 것 ${Sync.dirty.size + Sync.capDirty.size}` : Sync.last ? hhmm(Sync.last) : '';
   b.textContent = `☁ ${Sync.client.st.room}${st ? ' · ' + st : ''}`;
   b.className = 'btn small sync-on' + (Sync.err ? ' err' : '');
   b.title = Sync.err ? `${Sync.err} — 고친 내용은 이 기기에 남아 있고, 연결되면 올립니다.` : '상담방에 연결됨. 누르면 자세히 봅니다.';
 }
 
-const saveSyncState = () => (Sync.client ? saveFile('sync', { ...Sync.client.st, name: Sync.name, dirty: [...Sync.dirty], files: Sync.files }).catch(() => {}) : Promise.resolve());
+const saveSyncState = () => (Sync.client ? saveFile('sync', { ...Sync.client.st, name: Sync.name, dirty: [...Sync.dirty], capDirty: [...Sync.capDirty], files: Sync.files }).catch(() => {}) : Promise.resolve());
 
 function syncSoon(ms = 1200) {
   if (!Sync.client) return;
@@ -1614,6 +1625,7 @@ function adoptPlan(remote) {
   const merged = local ? mergePlan(local, remote) : remote;
   if (local && !samePlan(merged, remote)) Sync.dirty.add(remote.key);        // 이 기기에만 있는 내용이 있다 → 올린다
   if (local && samePlan(merged, local)) return false;
+  fixGuns(merged);
   S.plans.set(merged.key, merged);
   S.snap.set(merged.key, snapOf(merged));
   savePlan(merged).catch(() => {});
@@ -1651,11 +1663,19 @@ async function syncNow() {
   clearTimeout(Sync.timer);
   Sync.busy = true; Sync.again = false;
   setSyncPill();
-  let touched = false, curTouched = false;
+  let touched = false, curTouched = false, capsTouched = false;
   try {
     for (const c of await Sync.client.pull()) {
       if (c.kind === 'plan') { if (adoptPlan(c.value)) { touched = true; if (c.value.key === curKey()) curTouched = true; } }
       else if (c.kind === 'file') await adoptFile(c.name, c.value);
+      else if (c.kind === 'info' && c.value.type === 'caps') { if (adoptCaps(c.value)) capsTouched = true; }
+    }
+    for (const univ of [...Sync.capDirty]) {
+      const items = capsOf(univ), sent = JSON.stringify(items);
+      const final = await Sync.client.push('info', await hiddenName(Sync.client.st.idKey, 'caps|' + univ), { type: 'caps', univ, items }, (mine, theirs) => (theirs && theirs.items ? { ...mine, items: mergeCaps(mine.items, theirs.items) } : mine));
+      if (JSON.stringify(capsOf(univ)) !== sent) continue;                      // 올리는 사이에 또 고쳤다
+      if (adoptCaps(final)) capsTouched = true;
+      Sync.capDirty.delete(univ);
     }
     for (const key of [...Sync.dirty]) {
       const rec = S.plans.get(key);
@@ -1677,11 +1697,12 @@ async function syncNow() {
     await saveSyncState();
     setSyncPill();
     if (!$('dlg').hidden && $('dlg').dataset.kind === 'sync') renderSyncDlg();
+    if (capsTouched) refreshCaps();
     if (touched && !(document.activeElement && document.activeElement.tagName === 'TEXTAREA')) {   // 메모를 쓰는 중에는 화면을 건드리지 않는다
       refreshMarks();
       if (curTouched && S.res) recompute();
     }
-    if (Sync.again || (Sync.dirty.size && !Sync.err)) syncSoon(Sync.again ? 300 : 4000);
+    if (Sync.again || ((Sync.dirty.size || Sync.capDirty.size) && !Sync.err)) syncSoon(Sync.again ? 300 : 4000);
   }
 }
 
@@ -1757,6 +1778,7 @@ function renderSyncDlg(msg = '') {
 
 function openSyncDlg() {
   const d = $('dlg');
+  d.classList.remove('wide');
   d.dataset.make = '';
   renderSyncDlg();
   d.hidden = false;
@@ -1773,7 +1795,7 @@ function openSyncDlg() {
     else if (act === 'up-analyzer' || act === 'up-students') { b.disabled = true; uploadFile(act.slice(3)); }
     else if (act === 'leave' || act === 'wipe') {
       if (act === 'wipe' && !confirm('이 기기에 저장된 분석기·성적 파일과 모든 지원 계획을 지웁니다. 상담방(서버)의 자료는 그대로 남습니다. 지울까요?')) return;
-      if (act === 'leave' && Sync.dirty.size && !confirm(`아직 올리지 못한 계획이 ${Sync.dirty.size}건 있습니다. 그래도 나갈까요?`)) return;
+      if (act === 'leave' && Sync.dirty.size + Sync.capDirty.size && !confirm(`아직 올리지 못한 것이 ${Sync.dirty.size + Sync.capDirty.size}건 있습니다. 그래도 나갈까요?`)) return;
       await leaveRoom(act === 'wipe');
       close();
     } else if (act === 'join') {
@@ -1790,12 +1812,13 @@ function openSyncDlg() {
       try {
         const keys = await deriveKeys(room, pass);
         if (admin !== null) { say('상담방을 만드는 중…'); await SyncClient.create(SYNC_URL, room, keys.token, admin); }
-        const client = new SyncClient({ url: SYNC_URL, room, ...keys, since: 0, vers: {} });
+        const client = new SyncClient({ url: SYNC_URL, room, ...keys, since: 0, vers: {}, capsV: 1 });
         say('상담방에 들어가는 중…');
         await client.req('GET', `/r/${room}/changes?since=2000000000`);       // 이름·암호가 맞는지 먼저 본다
         Sync.client = client; Sync.name = name; Sync.files = {}; Sync.err = '';
         try { localStorage.setItem('jeongsi-finder.syncName', name); } catch { /* 무시 */ }
         for (const r of S.plans.values()) if (r.key !== 'manual') Sync.dirty.add(r.key);   // 이 기기에 있던 계획도 올린다
+        for (const k of Object.keys(S.caps)) Sync.capDirty.add(k.split('|')[0]);
         await saveSyncState();
         keepStorage();
         renderSyncDlg('들어왔습니다. 자료를 맞추는 중…');
@@ -1810,10 +1833,10 @@ function openSyncDlg() {
 
 async function leaveRoom(wipe) {
   clearTimeout(Sync.timer);
-  Sync.client = null; Sync.dirty.clear(); Sync.files = {}; Sync.err = '';
+  Sync.client = null; Sync.dirty.clear(); Sync.capDirty.clear(); Sync.files = {}; Sync.err = '';
   await removeFile('sync').catch(() => {});
   if (wipe) {
-    await Promise.all([clearPlans().catch(() => {}), removeFile('analyzer').catch(() => {}), removeFile('students').catch(() => {})]);
+    await Promise.all([clearPlans().catch(() => {}), removeFile('analyzer').catch(() => {}), removeFile('students').catch(() => {}), removeFile('caps').catch(() => {})]);
     location.reload();
     return;
   }
@@ -1826,10 +1849,11 @@ async function restoreSync() {
   if (!SYNC_URL) return;
   const st = await loadFile('sync');
   if (!st || !st.enc || !st.token) return;
-  Sync.client = new SyncClient({ url: SYNC_URL, room: st.room, enc: st.enc, idKey: st.idKey, token: st.token, since: st.since, vers: st.vers });
+  Sync.client = new SyncClient({ url: SYNC_URL, room: st.room, enc: st.enc, idKey: st.idKey, token: st.token, since: st.capsV ? st.since : 0, vers: st.vers, capsV: 1 });   // 모집인원 기록을 모르던 판에서 올라왔으면 처음부터 다시 받는다
   Sync.name = st.name || '';
   Sync.files = st.files || {};
   for (const k of st.dirty || []) Sync.dirty.add(k);
+  for (const k of st.capDirty || []) Sync.capDirty.add(k);
   setSyncPill();
   syncNow();
 }
@@ -1839,6 +1863,275 @@ function wireSync() {
   setInterval(() => { if (Sync.client && document.visibilityState === 'visible') syncNow(); }, 25000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
   window.addEventListener('online', () => syncNow());
+}
+
+// ------------------------------------------------------------------ 정시 모집인원 바꾸기 (수시 이월 반영)
+// 대학이 보낸 PDF·엑셀을 읽어 고칠 곳을 보여 주고, 확인한 것만 바꾼다. 분석기 파일과 판정 계산은 건드리지 않는다.
+const capsOf = (univ) => Object.fromEntries(Object.entries(S.caps).filter(([k]) => k.startsWith(univ + '|')));
+// 대학 고르기의 값: 대학 이름 그대로, 또는 '이름|*' (모든 캠퍼스)
+const inCapUniv = (univ) => (Cap.univ.endsWith('|*') ? baseUniv(univ) === Cap.univ.slice(0, -2) : univ === Cap.univ);
+const saveCaps = () => saveFile('caps', { items: S.caps }).catch(() => toast('이 브라우저에 모집인원을 저장하지 못했습니다.'));
+
+function fixGuns(rec) {
+  for (const it of rec.items) { const i = S.ukIdx.get(it.uk); if (i !== undefined) it.gun = String(S.units[i].gun ?? ''); }
+}
+function applyCaps() {
+  for (const u of S.units) {
+    const o = S.caps[ukOf(u)];
+    const on = o && isNum(o.c);
+    u.cap = on ? o.c : u.cap0;
+    u.gun = on && isGND(o.g) ? o.g : u.gun0;
+    u.capBy = on ? o : null;
+  }
+  for (const rec of S.plans.values()) fixGuns(rec);
+}
+function refreshCaps() {
+  if (!S.meta) return;
+  applyCaps();
+  buildFilterChips();
+  if (S.res) { renderResults(); refreshMarks(); }
+  if (S.drawerI >= 0) openDrawer(S.drawerI);
+  if (!$('viewCmp').hidden) renderCmp();
+}
+function adoptCaps(v) {
+  if (!v || typeof v.univ !== 'string' || !v.items || typeof v.items !== 'object') return false;
+  const clean = {};
+  for (const [k, o] of Object.entries(v.items)) {
+    if (!k.startsWith(v.univ + '|') || !o || !(o.c === null || (Number.isInteger(o.c) && o.c >= 0 && o.c < 10000))) continue;
+    clean[k] = { c: o.c, g: isGND(o.g) ? o.g : '', src: String(o.src || '').slice(0, 120), t: Number(o.t) || 0, by: String(o.by || '').slice(0, 20) };
+  }
+  const next = mergeCaps(S.caps, clean);
+  if (Object.keys(clean).every((k) => JSON.stringify(next[k]) === JSON.stringify(S.caps[k]))) return false;
+  S.caps = next;
+  saveCaps();
+  return true;
+}
+
+const Cap = { queue: [], total: 0, at: 0, file: null, univ: '', an: null, keys: null, rows: [], left: [], info: null, msg: '', busy: false, seq: 0 };
+
+function openCaps(files = []) {
+  const d = $('dlg');
+  Object.assign(Cap, { queue: [], total: 0, at: 0, file: null, univ: '', an: null, keys: null, rows: [], left: [], info: null, msg: '', busy: false });
+  d.dataset.kind = 'caps';
+  d.classList.add('wide');
+  d.hidden = false;
+  $('dlgBg').hidden = false;
+  d.onkeydown = (e) => { if (e.key === 'Escape') closeCaps(); };
+  d.onclick = onCapsClick;
+  d.onchange = onCapsChange;
+  d.oninput = (e) => { if (e.target.matches('input[data-n]')) editCap(e.target); };
+  d.ondragover = (e) => { if (d.dataset.kind === 'caps') e.preventDefault(); };
+  d.ondrop = (e) => { if (d.dataset.kind !== 'caps') return; e.preventDefault(); addCapFiles([...e.dataTransfer.files]); };
+  renderCaps();
+  if (files.length) addCapFiles(files);
+}
+function closeCaps() {
+  const d = $('dlg');
+  Cap.seq++;
+  d.hidden = true; $('dlgBg').hidden = true;
+  d.classList.remove('wide');
+  d.dataset.kind = '';
+  d.onclick = d.onkeydown = d.onchange = d.oninput = d.ondragover = d.ondrop = null;
+}
+
+function addCapFiles(files) {
+  if (!files.length || Cap.busy) return;
+  if (!Cap.queue.length) { Cap.total = 0; Cap.at = 0; }
+  Cap.queue.push(...files.map((file) => ({ file })));
+  Cap.total += files.length;
+  nextCap();
+}
+
+// 줄 선 파일을 하나씩 읽는다
+async function nextCap() {
+  const q = Cap.queue.shift();
+  if (!q) { Object.assign(Cap, { file: null, an: null, rows: [], left: [], info: null, univ: '', msg: '' }); renderCaps(); return; }
+  Cap.at++;
+  const seq = ++Cap.seq;
+  Object.assign(Cap, { file: q.file.name, an: null, univ: '', rows: [], left: [], info: null, msg: '', busy: true });
+  renderCaps();
+  try {
+    const low = q.file.name.toLowerCase();
+    if (!/\.(pdf|xlsx)$/.test(low)) throw new Error(/\.xls$/.test(low) ? '예전 엑셀(.xls)은 읽지 못합니다. 엑셀에서 .xlsx 로 저장해 주세요.' : 'PDF 또는 엑셀(.xlsx) 파일을 골라 주세요. 한글 파일은 PDF로 저장하면 됩니다.');
+    const bytes = new Uint8Array(await q.file.arrayBuffer());
+    const got = low.endsWith('.pdf') ? await (await import('./pdfgrid.js')).readPdf(bytes) : await readXlsxGrids(bytes);
+    if (seq !== Cap.seq) return;
+    const univs = [...new Set(S.units.map((u) => u.univ))];
+    const bases = new Map(univs.map((u) => [baseUniv(u), u]));
+    for (const u of univs) { const b = baseUniv(u); if (/대학교$/.test(b) && !bases.has(b.replace(/대학교$/, '대'))) bases.set(b.replace(/대학교$/, '대'), u); }
+    Cap.bases = bases;
+    Cap.an = analyze(got.grids, (t) => bases.get(t) || null);
+    Cap.keys = new Set(Cap.an.cols.filter((c) => c.on).map((c) => c.key));
+    const u = findUniv(got.text.slice(0, 3000), univs) || findUniv(q.file.name, univs) || findUniv(got.text, univs);
+    Cap.univ = u || '';
+    if (!Cap.an.tables.length) Cap.msg = "이 파일에서 '모집단위'와 군별 인원이 있는 표를 찾지 못했습니다. 아래에 직접 넣을 수 있습니다.";
+    else if (!Cap.keys.size) Cap.msg = '수능 일반전형 인원 칸을 찾지 못했습니다. 아래에서 읽을 칸을 골라 주세요.';
+    else if (!u) Cap.msg = '어느 대학의 파일인지 찾지 못했습니다. 대학을 골라 주세요.';
+  } catch (e) {
+    if (seq !== Cap.seq) return;
+    Cap.msg = e && e.name === 'PasswordException' ? '암호가 걸린 PDF입니다. 암호를 푼 파일을 골라 주세요.' : e && e.name === 'InvalidPDFException' ? 'PDF 파일이 깨졌거나 PDF가 아닙니다.' : (e && e.message) || '파일을 읽지 못했습니다.';
+  }
+  Cap.busy = false;
+  buildCapRows();
+  renderCaps();
+}
+
+// 고른 대학의 모집단위마다 새 군·인원을 정한다
+function buildCapRows() {
+  Cap.rows = []; Cap.left = []; Cap.info = null;
+  if (!Cap.univ) return;
+  const units = S.units.filter((u) => inCapUniv(u.univ));
+  let m = { hits: new Map(), left: [], member: new Map() };
+  if (Cap.an && Cap.keys.size) {
+    const x = extract(Cap.an, Cap.keys);
+    Cap.info = x;
+    const mine = x.entries.filter((e) => !e.univ || baseUniv(Cap.bases.get(e.univ) || e.univ) === baseUniv(Cap.univ.replace('|*', '')));
+    m = match(mine, units.map((u) => ({ i: u.i, univ: u.univ, major: u.major, majorS: String(u.majorS || ''), gun: String(u.gun0) })));
+  }
+  for (const u of units) {
+    const h = m.hits.get(u.i), g = m.member.get(u.i);
+    const r = { i: u.i, n: u.cap >= 1 || u.capBy ? u.cap : null, g: isGND(u.gun) ? u.gun : '', on: false, note: '', how: h ? h.how : '' };
+    if (h) {
+      r.file = h.name;
+      if (h.n === 0 && h.other) r.note = `수능 일반전형 없음 (다른 전형 ${h.other}명)`;
+      else {
+        r.n = h.n;
+        if (isGND(h.gun)) r.g = h.gun;
+        r.on = capChanged(u, r);
+        if (h.group) r.note = `통합 선발: ${h.group.join(', ')}`;
+        else if (!h.n) r.note = '파일에 인원 없음';
+        else if (h.how === 'near') r.note = `파일의 이름: ${h.name}`;
+      }
+    } else if (g) r.note = `${g.name} ${g.gun || ''}군 ${g.n}명 통합 선발에 들어감`;
+    else if (Cap.info) r.note = '파일에 없음';
+    Cap.rows.push(r);
+  }
+  const rank = (r) => (r.on ? 0 : r.how ? 1 : 2);
+  Cap.rows.sort((a, b) => rank(a) - rank(b));
+  Cap.left = m.left;
+}
+const capChanged = (u, r) => isNum(r.n) && (r.n !== u.cap || (isGND(r.g) && r.g !== u.gun));
+const capNow = (u) => (isNum(u.cap) && u.cap > 0 && u.cap < 1 ? '미정' : u.cap === 0 ? '없음' : u.cap);
+
+function capRowHtml(r) {
+  const u = S.units[r.i];
+  return `<tr data-i="${r.i}" class="${r.on ? 'on' : ''}">
+    <td class="c"><input type="checkbox" data-on ${r.on ? 'checked' : ''} aria-label="${esc(u.major)} 바꾸기"></td>
+    <td><b>${esc(u.major)}</b>${u.univ !== Cap.univ ? ` <span class="u-sub">${esc(u.univ)}</span>` : ''}${r.note ? `<div class="u-sub${r.how === 'near' ? ' near' : ''}">${esc(r.note)}</div>` : ''}</td>
+    <td class="now">${esc(gunLabel(u.gun))} ${esc(capNow(u))}</td>
+    <td class="new"><select data-g aria-label="군"><option value="">${isGND(u.gun) ? '-' : '군'}</option>${['가', '나', '다'].map((g) => `<option value="${g}"${r.g === g ? ' selected' : ''}>${g}군</option>`).join('')}</select><input type="number" min="0" max="9999" step="1" inputmode="numeric" data-n value="${isNum(r.n) ? r.n : ''}" placeholder="-" aria-label="새 인원"></td></tr>`;
+}
+
+function capSumHtml() {
+  const s = Cap.info && Cap.info.sums;
+  if (!s) return '';
+  const parts = Object.entries(s).filter(([, v]) => v.sum || v.total).map(([g, v]) => {
+    const ok = v.total === null ? null : v.total === v.sum;
+    return `<span class="capsum ${ok === null ? '' : ok ? 'ok' : 'bad'}">${g ? g + '군' : '합계'} ${v.sum}명${ok === null ? '' : ok ? ' ✔' : ` ⚠ 파일의 총계 ${v.total}명과 다름`}</span>`;
+  });
+  const all = Object.values(s).filter((v) => v.sum || v.total);
+  const good = all.length && all.every((v) => v.total === v.sum);
+  return `<div class="capsums">읽은 인원 ${parts.join(' ')}${good ? '<span class="u-sub">파일의 총계와 맞습니다</span>' : all.some((v) => v.total !== null && v.total !== v.sum) ? '<span class="u-sub">표를 잘못 읽었을 수 있으니 아래 인원을 파일과 견주어 보세요</span>' : ''}</div>${Cap.info.bad.length ? `<p class="u-sub">숫자로 읽지 못한 칸: ${esc(Cap.info.bad.slice(0, 6).join(', '))}</p>` : ''}`;
+}
+
+function renderCaps() {
+  const d = $('dlg');
+  const keep = d.querySelector('.captable'), top = keep ? keep.scrollTop : 0;
+  const univs = [...new Set(S.units.map((u) => u.univ))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const cnt = new Map();
+  for (const u of univs) cnt.set(baseUniv(u), (cnt.get(baseUniv(u)) || 0) + 1);
+  const opts = univs.map((u) => [u, u]);
+  for (const [b, k] of cnt) if (k > 1) { const at = opts.findIndex(([v]) => baseUniv(v) === b); opts.splice(at, 0, [b + '|*', `${b} (모든 캠퍼스)`]); }
+  const n = Cap.rows.filter((r) => r.on).length;
+  const changed = S.units.filter((u) => u.capBy).length;
+  const mine = Cap.univ ? S.units.filter((u) => u.capBy && inCapUniv(u.univ)).length : 0;
+  const free = Cap.rows.filter((r) => !r.how);
+  d.innerHTML = `<h3>정시 모집인원 바꾸기 ${Cap.total > 1 && Cap.file ? `<small>${Cap.at}/${Cap.total}</small>` : ''}</h3>
+    ${Cap.file ? `<p class="capfile">📄 <b>${esc(Cap.file)}</b> ${Cap.busy ? '읽는 중…' : ''}</p>` : `<p>대학이 보낸 <b>수시 이월이 반영된 모집인원</b> 파일(PDF·엑셀)을 넣으면 모집단위마다 군과 인원을 찾아 줍니다. 확인한 뒤 적용합니다.</p>
+    <label class="zone capzone" tabindex="0"><input type="file" id="capFile" accept=".pdf,.xlsx" multiple hidden><b>모집인원 파일 고르기</b><small>여러 대학 파일을 한 번에 골라도 됩니다. 여기에 끌어다 놓아도 됩니다.</small></label>`}
+    ${Cap.msg ? `<p class="capmsg">⚠ ${esc(Cap.msg)}</p>` : ''}
+    ${Cap.busy ? '' : `<div class="caprow"><label>대학 <select class="inp light" id="capUniv"><option value="">${Cap.file ? '대학을 고르세요' : '파일 없이 직접 고치려면 대학을 고르세요'}</option>${opts.map(([v, t]) => `<option value="${esc(v)}"${v === Cap.univ ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>${changed ? `<span class="u-sub">지금까지 ${changed}개 모집단위를 바꿈</span>` : ''}</div>`}
+    ${Cap.univ ? capSumHtml() : ''}
+    ${Cap.an && Cap.an.cols.length && !Cap.busy ? `<details class="capcols"${Cap.keys.size ? '' : ' open'}><summary>읽은 칸: ${esc(Cap.an.cols.filter((c) => Cap.keys.has(c.key)).map((c) => c.label).join(' / ') || '없음')}</summary><div class="chips">${Cap.an.cols.map((c, i) => `<button class="chip" data-col="${i}" aria-pressed="${Cap.keys.has(c.key)}">${esc(c.label)}</button>`).join('')}</div></details>` : ''}
+    ${Cap.left.length ? `<div class="capleft"><b>분석기에서 짝을 찾지 못한 모집단위</b>${Cap.left.map((e, k) => `<div><span>${esc(e.name)} · ${e.gun ? e.gun + '군 ' : ''}${e.n}명</span><select data-left="${k}"><option value="">분석기에 없음 (넘어가기)</option>${[...free].sort((a, b) => (b.i === e.guess) - (a.i === e.guess)).map((r) => `<option value="${r.i}"${e.to === r.i ? ' selected' : ''}>${r.i === e.guess ? '비슷함: ' : ''}${esc(S.units[r.i].major)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+    ${Cap.rows.length ? `<div class="captable"><table><thead><tr><th class="c">적용</th><th>모집단위</th><th>지금</th><th>새 군 · 인원</th></tr></thead><tbody>${Cap.rows.map(capRowHtml).join('')}</tbody></table></div>
+    <p class="u-sub">수능 일반전형 인원입니다. 판정(적정·예상·소신)은 분석기 계산 그대로이며, 인원이 늘면 실제 합격선은 달라질 수 있습니다.</p>` : ''}
+    <div class="dlg-btns wrap">${mine ? `<button class="btn small" data-cap="reset" title="이 대학의 인원을 분석기에 적힌 값으로 되돌립니다">분석기 값으로 되돌리기</button>` : ''}<button class="btn small" data-cap="close">닫기</button>${Cap.file && !Cap.busy ? `<button class="btn small" data-cap="skip">${Cap.queue.length ? '건너뛰고 다음 파일' : '다른 파일'}</button>` : ''}${Cap.rows.length ? `<button class="btn small primary" data-cap="apply" ${n ? '' : 'disabled'}>${n}개 적용</button>` : ''}</div>`;
+  const t = d.querySelector('.captable');
+  if (t) t.scrollTop = top;
+}
+
+const capRowOf = (el) => { const tr = el.closest('tr[data-i]'); return tr ? [Cap.rows.find((r) => r.i === Number(tr.dataset.i)), tr] : [null, null]; };
+function markCap(r, tr) {
+  tr.classList.toggle('on', r.on);
+  tr.querySelector('[data-on]').checked = r.on;
+  const n = Cap.rows.filter((x) => x.on).length, b = $('dlg').querySelector('[data-cap="apply"]');
+  b.textContent = `${n}개 적용`; b.disabled = !n;
+}
+function editCap(el) {
+  const [r, tr] = capRowOf(el);
+  if (!r) return;
+  const s = tr.querySelector('[data-n]').value.trim();
+  r.n = /^\d{1,4}$/.test(s) ? Number(s) : null;
+  r.g = tr.querySelector('[data-g]').value;
+  r.on = capChanged(S.units[r.i], r);
+  markCap(r, tr);
+}
+function onCapsChange(e) {
+  const t = e.target;
+  if (t.id === 'capFile') addCapFiles([...t.files]);
+  else if (t.id === 'capUniv') { Cap.univ = t.value; if (!Cap.an) Cap.msg = ''; else if (Cap.keys.size) Cap.msg = ''; buildCapRows(); renderCaps(); }
+  else if (t.matches('[data-g]')) editCap(t);
+  else if (t.matches('[data-on]')) {
+    const [r, tr] = capRowOf(t);
+    r.on = t.checked && isNum(r.n);
+    if (t.checked && !r.on) toast('새 인원을 먼저 넣어 주세요.');
+    markCap(r, tr);
+  } else if (t.matches('[data-left]')) {
+    const e2 = Cap.left[Number(t.dataset.left)];
+    const old = Cap.rows.find((r) => r.i === e2.to), u0 = old && S.units[old.i];
+    if (old) { old.n = u0.cap >= 1 || u0.capBy ? u0.cap : null; old.g = isGND(u0.gun) ? u0.gun : ''; old.on = false; old.note = '파일에 없음'; }
+    e2.to = t.value === '' ? undefined : Number(t.value);
+    const r = Cap.rows.find((x) => x.i === e2.to);
+    if (r) { r.n = e2.n; if (isGND(e2.gun)) r.g = e2.gun; r.note = `파일의 이름: ${e2.name}`; r.on = capChanged(S.units[r.i], r); Cap.rows = [r, ...Cap.rows.filter((x) => x !== r)]; }
+    renderCaps();
+  }
+}
+function onCapsClick(e) {
+  const c = e.target.closest('button[data-col]');
+  if (c) {
+    const k = Cap.an.cols[Number(c.dataset.col)].key;
+    if (Cap.keys.has(k)) Cap.keys.delete(k); else Cap.keys.add(k);
+    buildCapRows(); renderCaps();
+    const det = $('dlg').querySelector('.capcols'); if (det) det.open = true;
+    return;
+  }
+  const b = e.target.closest('button[data-cap]');
+  if (!b) return;
+  const act = b.dataset.cap;
+  if (act === 'close') closeCaps();
+  else if (act === 'skip') nextCap();
+  else if (act === 'reset') {
+    setCaps(S.units.filter((u) => u.capBy && inCapUniv(u.univ)).map((u) => [u, null, '']), '');
+    toast(`${Cap.univ.replace('|*', '')} 모집인원을 분석기 값으로 되돌렸습니다.`);
+    buildCapRows(); renderCaps();
+  } else if (act === 'apply') {
+    const list = Cap.rows.filter((r) => r.on && isNum(r.n)).map((r) => [S.units[r.i], r.n, r.g]);
+    setCaps(list, Cap.file || '');
+    toast(`${Cap.univ.replace('|*', '')} 모집인원 ${list.length}개를 바꿨습니다.`);
+    if (Cap.queue.length) nextCap(); else closeCaps();
+  }
+}
+function setCaps(list, src) {
+  const t = Date.now();
+  for (const [u, c, g] of list) {
+    S.caps[ukOf(u)] = { c, g: isGND(g) ? g : '', src: String(src).slice(0, 120), t, by: Sync.name || '' };
+    if (Sync.client) Sync.capDirty.add(u.univ);
+  }
+  saveCaps();
+  keepStorage();
+  refreshCaps();
+  if (Sync.client) saveSyncState().then(() => syncSoon());
 }
 
 // ------------------------------------------------------------------ 계획 파일로 저장·불러오기
@@ -2193,7 +2486,8 @@ function init() {
     for (const r of list) if (r && r.key) { r.nsn = r.nsn || {}; r.items = r.items || []; S.plans.set(r.key, r); S.snap.set(r.key, snapOf(r)); }
     if (S.res) { recompute(); updateTabCounts(); }
   });
-  restoreRemembered().then(restoreSync);
+  $('btnCaps').addEventListener('click', () => openCaps());
+  loadFile('caps').then((r) => { if (r && r.items) S.caps = mergeCaps(S.caps, r.items); }).then(restoreRemembered).then(restoreSync);
   wireSync();
 }
 

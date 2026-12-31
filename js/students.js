@@ -170,7 +170,8 @@ function studentsFromSheet(sheetName, { rows, merges }) {
   return { list, found: Object.keys(subj) };
 }
 
-export async function readStudents(bytes) {
+// 엑셀(xlsx)의 시트를 차례로 읽는다 → [{ name, rows: Map(줄 → 칸들), merges }]
+export async function readSheets(bytes) {
   const zip = await openZip(bytes);
   if (!zip.has('xl/workbook.xml')) {
     if (zip.has('xl/workbook.bin')) throw new Error('이 파일은 xlsb 입니다. 학생 성적 파일은 xlsx 로 저장해 주세요.');
@@ -188,9 +189,7 @@ export async function readStudents(bytes) {
     const x = utf8.decode(await zip.read('xl/sharedStrings.xml'));
     for (const m of x.matchAll(/<si>([\s\S]*?)<\/si>|<si\/>/g)) sst.push(m[1] ? siText(m[1]) : '');
   }
-  const out = [];
-  const seen = new Set();
-  const sheetsUsed = [];
+  const sheets = [];
   for (const m of wbXml.matchAll(/<sheet\b[^>]*>/g)) {
     const name = unxml((/\bname="([^"]*)"/.exec(m[0]) || [])[1] || '');
     const rid = (/\br:id="([^"]+)"/.exec(m[0]) || /\bid="([^"]+)"/.exec(m[0]) || [])[1];
@@ -199,7 +198,17 @@ export async function readStudents(bytes) {
     tg = tg.startsWith('/') ? tg.slice(1) : 'xl/' + tg.replace(/^\.\//, '');
     const data = await zip.read(tg);
     if (!data) continue;
-    const res = studentsFromSheet(name, parseSheetXml(utf8.decode(data), sst));
+    sheets.push({ name, hidden: /\bstate="(hidden|veryHidden)"/.test(m[0]), ...parseSheetXml(utf8.decode(data), sst) });
+  }
+  return sheets;
+}
+
+export async function readStudents(bytes) {
+  const out = [];
+  const seen = new Set();
+  const sheetsUsed = [];
+  for (const { name, ...sheet } of await readSheets(bytes)) {
+    const res = studentsFromSheet(name, sheet);
     if (!res || !res.list.length) continue;
     sheetsUsed.push(name);
     for (const st of res.list) {

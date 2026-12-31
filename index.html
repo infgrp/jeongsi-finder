@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#dbeffd">
   <meta name="referrer" content="no-referrer">
   <!-- 네트워크 연결(connect-src)은 상담방 저장 서버 한 곳만 허용한다. 그곳에도 이 기기에서 암호화한 것만 보낸다 -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://jeongsi-finder-sync.infgrp.workers.dev; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://jeongsi-finder-sync.infgrp.workers.dev; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232b9bf0'/%3E%3Cpath d='M32 14 8 26l24 12 24-12z' fill='%23f0f9ff'/%3E%3Cpath d='M18 32v10c0 4 6.5 8 14 8s14-4 14-8V32l-14 7z' fill='%23bae6fd'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/app.css">
   <script type="module" src="js/app.js"></script>
@@ -33,6 +33,7 @@
     <div class="top-actions">
       <span class="lock" title="계산은 이 브라우저 안에서만 합니다. 상담방에 들어갔을 때만 자료를 암호화해 저장 서버에 올립니다.">🔒 이 기기 안에서만 계산</span>
       <button class="btn small" id="btnSync" hidden>☁ 상담방</button>
+      <button class="btn small" id="btnCaps" hidden title="대학이 보낸 PDF·엑셀로 정시 모집인원(수시 이월 반영)을 바꿉니다">모집인원 바꾸기</button>
       <button class="btn small" id="btnFiles" hidden>파일 바꾸기</button>
       <button class="btn small" id="btnPrint" hidden>인쇄</button>
     </div>
